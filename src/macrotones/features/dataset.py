@@ -1,0 +1,73 @@
+import yaml
+import pandas as pd
+from pathlib import Path
+
+CFG = yaml.safe_load(open("config/project.yaml"))
+RAW = Path(CFG["data"]["out_raw"])
+INT = Path(CFG["data"]["out_interim"])
+PRO = Path(CFG["data"]["out_processed"])
+INT.mkdir(parents=True, exist_ok=True)
+PRO.mkdir(parents=True, exist_ok=True)
+
+TARGETS = ["HML", "SMB", "UMD"]  # predict next-month returns of these factors
+REQUIRED_FF_COLS = set(TARGETS + ["Mkt_RF", "RF"])
+
+def main():
+    # --- Load ---
+    fred = pd.read_parquet(RAW / "fred_monthly.parquet").sort_index()
+    ff   = pd.read_parquet(RAW / "ff/ff_monthly.parquet").sort_index()
+    
+    # --- Load NLP features (lagged 1M to avoid lookahead) ---
+    from pathlib import Path as _P
+    nlp_path = INT / "nlp_regime_scores.parquet"
+    if _P(nlp_path).exists():
+        nlp = pd.read_parquet(nlp_path).sort_index()
+        nlp = nlp.shift(1)  # avoid lookahead; use last month's tone
+        fred = fred.join(nlp, how="left")
+
+    # --- Window to project dates ---
+    start = pd.to_datetime(CFG["project"]["start"])
+    end   = pd.to_datetime(CFG["project"]["end"])
+    fred = fred.loc[start:end]
+    ff   = ff.loc[start:end]
+
+    # --- Sanity check FF columns ---
+    missing = REQUIRED_FF_COLS - set(ff.columns)
+    if missing:
+        raise ValueError(f"FF dataset missing columns: {missing}. Re-run fetch_ff.py.")
+
+    # --- Features X(t): lag macro 1M to avoid lookahead ---
+    X = fred.shift(1).copy()
+    if {"DGS10", "DGS1"} <= set(X.columns):
+        X["TERM_SPREAD"] = X["DGS10"] - X["DGS1"]
+
+    # --- Targets y(t+1): next-month factor returns ---
+    Y = ff[TARGETS].shift(-1)
+
+    # --- Aux benchmark columns (at t) ---
+    aux = ff[["Mkt_RF", "RF"]]
+
+    # --- Align on common index explicitly ---
+    common = X.index.intersection(Y.index).intersection(aux.index)
+    X, Y, aux = X.loc[common], Y.loc[common], aux.loc[common]
+
+    # --- Build final panel and clean ---
+    data = pd.concat([X, Y, aux], axis=1)
+    
+    # Drop rows where target variables are missing, but keep rows where only NLP features are missing
+    target_cols = TARGETS + ["Mkt_RF", "RF"]
+    data = data.dropna(subset=target_cols).sort_index()
+
+    if data.empty:
+        raise ValueError(
+            "Panel is empty after alignment and NA drop. "
+            "Check date ranges and that FRED/FF files share overlapping months."
+        )
+
+    # --- Save ---
+    out_path = PRO / "panel.parquet"
+    data.to_parquet(out_path)
+    print(f"Saved panel: {data.shape} -> {out_path}")
+
+if __name__ == "__main__":
+    main()

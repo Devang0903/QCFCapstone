@@ -1,0 +1,26 @@
+project:
+  name: "MacroTone"
+  start: "1990-01-31"
+  end: "2025-08-31"
+  rebalance: "M"
+  rf_col: "RF"
+
+data:
+  fred_series: ["UNRATE", "CPIAUCSL", "INDPRO", "USREC", "DGS1", "DGS10"]
+  out_raw: "data/raw"
+  out_interim: "data/interim"
+  out_processed: "data/processed"
+
+model:
+  horizon_months: 1
+  cv_splits: 10
+  min_train_months: 120
+
+costs:
+  bps_per_turnover: 10
+
+portfolio:
+  long_only: true
+  allow_short: false
+  floor_weight: 0.0
+  cap_weight: 1.0
