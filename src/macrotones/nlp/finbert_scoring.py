@@ -1,4 +1,3 @@
-# src/macrotones/nlp/finbert_scoring.py
 import glob
 from pathlib import Path
 import numpy as np
