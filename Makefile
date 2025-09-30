@@ -1,6 +1,6 @@
 export PYTHONPATH := src
 
-.PHONY: all data nlp features train backtest report clean fetch_fred fetch_ff fetch_fomc
+.PHONY: all data nlp features train backtest report clean fetch_fred fetch_ff fetch_fomc diag walkforward costs
 
 all: data nlp features train backtest report
 
@@ -36,6 +36,15 @@ report:
 	uv run python -m macrotones.backtest.reports
 	uv run python -m macrotones.backtest.report_regime || true
 	uv run python -m macrotones.backtest.diagnostics
+
+diag:
+	uv run python -m macrotones.backtest.diagnostics
+
+walkforward:
+	uv run python -m macrotones.backtest.walkforward --train_years 10 --test_years 3 --step_years 3
+
+costs:
+	uv run python -m macrotones.backtest.sweep_costs --costs "0,5,10,25"
 
 clean:
 	rm -rf data/interim/* data/processed/*

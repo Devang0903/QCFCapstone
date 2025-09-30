@@ -12,3 +12,4 @@ Notes
 - Features apply release lags per `config/project.yaml`; `TERM_SPREAD` recomputed after lagging.
 - Models ensemble XGBoost with Ridge; portfolio supports `topk`, `softmax`, and `sharpe` allocators with turnover costs.
 - Reports save `equity_curve.png` and `rolling_sharpe.png`; regime report may skip if insufficient NLP months.
+- IC diagnostics are computed using predictions at month *t* versus realized factor returns at *t+1* (no look-ahead), and `Mkt_RF` is excluded from IC reporting.

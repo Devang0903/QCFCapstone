@@ -227,6 +227,11 @@ def main():
         # Join the dataframes
         out = ff3.join(mom, how="left").sort_index()
         
+        # Handle UMD NaNs
+        out["UMD"] = out["UMD"].astype(float)
+        # Prefer forward fill then back fill; if still NaN, drop those months in downstream joins
+        out["UMD"] = out["UMD"].ffill().bfill()
+        
         # Save to parquet
         out_path = RAW / "ff_monthly.parquet"
         out.to_parquet(out_path)
