@@ -2,6 +2,7 @@ import yaml, pandas as pd, numpy as np
 from pathlib import Path
 from sklearn.model_selection import TimeSeriesSplit
 from xgboost import XGBRegressor
+from macrotones.models.baselines import fit_predict_ridge
 
 CFG = yaml.safe_load(open("config/project.yaml"))
 PRO = Path(CFG["data"]["out_processed"])
@@ -25,14 +26,25 @@ def main():
 
     for ttrain, ttest in expanding_splits(len(X), CFG["model"]["min_train_months"], 1):
         Xtr, Xte = X.iloc[ttrain], X.iloc[ttest]
+        # Drop columns that are entirely NaN in the training slice
+        non_all_nan_cols = Xtr.columns[Xtr.notna().any(axis=0)]
+        Xtr = Xtr[non_all_nan_cols]
+        Xte = Xte[non_all_nan_cols]
         for ycol in TARGETS:
             ytr = Y[ycol].iloc[ttrain]
+            # ridge
+            ridge_pred = fit_predict_ridge(Xtr, ytr, Xte)
+
+            # xgb
             model = XGBRegressor(
                 n_estimators=200, max_depth=3, learning_rate=0.05,
                 subsample=0.8, colsample_bytree=0.8, random_state=42
             )
             model.fit(Xtr, ytr)
-            preds.loc[idx[ttest[0]], ycol] = float(model.predict(Xte)[0])
+            xgb_pred = float(model.predict(Xte)[0])
+
+            # ensemble average
+            preds.loc[idx[ttest[0]], ycol] = 0.5 * ridge_pred + 0.5 * xgb_pred
 
     out = pd.concat([preds, panel[["Mkt_RF","RF"]]], axis=1).dropna()
     out_path = PRO / "preds.parquet"

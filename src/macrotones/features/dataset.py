@@ -17,12 +17,12 @@ def main():
     fred = pd.read_parquet(RAW / "fred_monthly.parquet").sort_index()
     ff   = pd.read_parquet(RAW / "ff/ff_monthly.parquet").sort_index()
     
-    # --- Load NLP features (lagged 1M to avoid lookahead) ---
+    # --- Load NLP features (lag per config to avoid lookahead) ---
     from pathlib import Path as _P
     nlp_path = INT / "nlp_regime_scores.parquet"
     if _P(nlp_path).exists():
         nlp = pd.read_parquet(nlp_path).sort_index()
-        nlp = nlp.shift(1)  # avoid lookahead; use last month's tone
+        nlp = nlp.shift(int(CFG.get("lags", {}).get("nlp_months", 1)))
         fred = fred.join(nlp, how="left")
 
     # --- Window to project dates ---
@@ -36,10 +36,20 @@ def main():
     if missing:
         raise ValueError(f"FF dataset missing columns: {missing}. Re-run fetch_ff.py.")
 
-    # --- Features X(t): lag macro 1M to avoid lookahead ---
-    X = fred.shift(1).copy()
-    if {"DGS10", "DGS1"} <= set(X.columns):
-        X["TERM_SPREAD"] = X["DGS10"] - X["DGS1"]
+    # --- Features X(t): apply global and per-series release lags ---
+    lag_cfg = CFG.get("lags", {})
+    global_fred_lag = int(lag_cfg.get("fred_months", 1))
+    fred_lagged = fred.shift(global_fred_lag).copy()
+    for col, l in lag_cfg.items():
+        if col in fred.columns and isinstance(l, (int, float)):
+            fred_lagged[col] = fred[col].shift(global_fred_lag + int(l))
+
+    # keep TERM_SPREAD computed after lagging yields
+    if {"DGS10", "DGS1"} <= set(fred_lagged.columns):
+        fred_lagged["TERM_SPREAD"] = fred_lagged["DGS10"] - fred_lagged["DGS1"]
+
+    # NLP parquet already lagged above; use lagged macro as X
+    X = fred_lagged.copy()
 
     # --- Targets y(t+1): next-month factor returns ---
     Y = ff[TARGETS].shift(-1)

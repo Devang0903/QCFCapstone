@@ -1,69 +1,89 @@
-import yaml, pandas as pd, numpy as np
+from __future__ import annotations
+import numpy as np
+import pandas as pd
 from pathlib import Path
-from macrotones.portfolio.allocators import sharpe_weights
-from macrotones.backtest.metrics import summary
+import yaml
+from . import __package__  # noqa
+from macrotones.portfolio.allocators import build_weights
 
-CFG = yaml.safe_load(open("config/project.yaml"))
-PRO = Path(CFG["data"]["out_processed"])
-COST_BPS = CFG["costs"]["bps_per_turnover"]
-
-TARGETS = ["HML","SMB","UMD"]
+def ann_ret(x): return (1 + x).prod() ** (12 / len(x)) - 1
+def ann_vol(x): return x.std() * np.sqrt(12)
+def sharpe_excess(x, rf): 
+    excess = x - rf
+    if excess.std() == 0 or np.isnan(excess.std()):
+        return np.nan
+    return (excess.mean() / excess.std()) * np.sqrt(12)
 
 def main():
-    panel = pd.read_parquet(PRO/"panel.parquet") # realized future (shifted) in columns
-    preds = pd.read_parquet(PRO/"preds.parquet") # predictions at t for t+1
-    
-    # align indexes
-    common_idx = preds.index.intersection(panel.index)
-    preds = preds.loc[common_idx, TARGETS]
-    ff    = panel.loc[common_idx, TARGETS + ["Mkt_RF","RF"]]
+    cfg = yaml.safe_load(open("config/project.yaml"))
+    pro = Path(cfg["data"]["out_processed"])
+    raw = Path(cfg["data"]["out_raw"])
 
-    weights_hist = []
-    port_rets = []
+    preds = pd.read_parquet(pro / "preds.parquet")  # index: datetime (month-end)
+    ff = pd.read_parquet(raw / "ff" / "ff_monthly.parquet")  # has Mkt_RF, SMB, HML, UMD, RF
 
-    # rolling realized series for vol estimate
-    realized_hist = []
+    # Align monthly index
+    preds.index = pd.to_datetime(preds.index)
+    ff.index = pd.to_datetime(ff.index)
 
-    prev_w = pd.Series(0.0, index=TARGETS)
+    # Factor columns to trade & realized returns
+    factors = [c for c in ["Mkt_RF", "SMB", "HML", "UMD"] if c in preds.columns and c in ff.columns]
+    if not factors:
+        raise ValueError("No overlapping factor columns found in preds vs ff.")
 
-    for dt in common_idx:
-        # realized hist up to t for vols
-        hist_df = pd.DataFrame(realized_hist, columns=TARGETS, index=common_idx[:len(realized_hist)]) if realized_hist else pd.DataFrame(columns=TARGETS)
-        w = sharpe_weights(
-            preds.loc[dt],
-            hist_df,
-            long_only=CFG["portfolio"]["long_only"],
-            k_top=2,
-            epsilon=0.05,
-            prev_w=prev_w
-        )
+    # Slice period with both preds & realized
+    idx = preds.index.intersection(ff.index)
+    preds = preds.reindex(idx).sort_index()
+    ff = ff.reindex(idx).sort_index()
 
-        # turnover cost
-        turnover = (w - prev_w).abs().sum()
-        cost = (COST_BPS/10000.0) * turnover
+    rows = []
+    prev_w = None
+    cfg_port = cfg.get("portfolio", {})
 
-        # next-month realized factor returns (remember: in panel, TARGETS are y(t+1))
-        r = ff.loc[dt, TARGETS].dot(w) - cost
-        port_rets.append(r)
-        weights_hist.append(w)
+    for t in idx:
+        # trailing history up to t-1 (for vol/cov and risk targeting)
+        hist_slice = ff.loc[:t].dropna()
+        if len(hist_slice) > 0:
+            hist_slice = hist_slice[factors]
+
+        mu = preds.loc[t, factors]  # predicted next-month returns per factor
+        w, turnover, score = build_weights(mu, hist_slice, cfg_port, prev_w=prev_w)
+
+        # realized monthly returns
+        r = ff.loc[t, factors]
+        rf = float(ff.loc[t, "RF"]) if "RF" in ff.columns else 0.0
+
+        # portfolio gross return: cash (rf) + factor legs
+        port_gross = rf + float((w * r).sum())
+
+        # trading costs from turnover
+        cost_bps = float(cfg_port.get("cost_bps", 0.0))
+        cost = turnover * (cost_bps * 1e-4)
+
+        port_net = port_gross - cost
+
+        rows.append({
+            "date": t, "rf": rf, "port_ret_gross": port_gross, "port_ret": port_net,
+            "turnover": turnover, "cost": cost, **{f"ret_{f}": float(r[f]) for f in factors},
+            **{f"w_{f}": float(w.get(f, 0.0)) for f in factors}, **{f"s_{f}": float(score.get(f, 0.0)) for f in factors},
+        })
+
         prev_w = w
 
-        # append realized factor vector for future vol calc
-        realized_hist.append(ff.loc[dt, TARGETS].values)
+    bt = pd.DataFrame(rows).set_index("date")
+    out_path = pro / "backtest.parquet"
+    bt.to_parquet(out_path)
 
-    port = pd.Series(port_rets, index=common_idx, name="port_ret")
-    rf   = ff["RF"].reindex(common_idx)
-    summ = summary(port, rf)
-    res = pd.DataFrame({
-        "port_ret": port,
-        "rf": rf,
-        "Mkt_RF": ff["Mkt_RF"].reindex(common_idx)
-    })
+    # Console summary
+    ar = ann_ret(bt["port_ret"])
+    av = ann_vol(bt["port_ret"])
+    shr = sharpe_excess(bt["port_ret"], bt["rf"])
+    mdd = ((bt["port_ret"] + 1).cumprod().div((bt["port_ret"] + 1).cumprod().cummax()) - 1).min()
 
-    out_path = PRO / "backtest.parquet"
-    res.to_parquet(out_path)
-    for k,v in summ.items():
-        print(f"  {k}: {v:.4f}")
+    print(f"  AnnRet: {ar:0.4f}")
+    print(f"  AnnVol: {av:0.4f}")
+    print(f"  Sharpe_excess: {shr:0.4f}")
+    print(f"  MaxDD: {mdd:0.4f}")
 
 if __name__ == "__main__":
     main()

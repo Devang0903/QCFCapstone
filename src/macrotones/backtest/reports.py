@@ -8,12 +8,17 @@ PRO = Path(CFG["data"]["out_processed"])
 def main():
     bt = pd.read_parquet(PRO / "backtest.parquet")
     eq = (1 + bt["port_ret"]).cumprod()
-    mkt = (1 + bt["Mkt_RF"]).cumprod()
+    
+    # Get market return from ret_Mkt_RF column if available, otherwise use rf
+    if "ret_Mkt_RF" in bt.columns:
+        mkt = (1 + bt["ret_Mkt_RF"]).cumprod()
+    else:
+        mkt = (1 + bt["rf"]).cumprod()
 
     # equity curve
     plt.figure()
     eq.plot(label="MacroTone")
-    mkt.plot(label="Mkt_RF")
+    mkt.plot(label="Market")
     plt.legend(); plt.title("Equity Curve"); plt.tight_layout()
     plt.savefig(PRO / "equity_curve.png"); plt.close()
 

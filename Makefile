@@ -1,17 +1,23 @@
 export PYTHONPATH := src
 
-.PHONY: all data nlp features train backtest report clean
+.PHONY: all data nlp features train backtest report clean fetch_fred fetch_ff fetch_fomc
 
 all: data nlp features train backtest report
 
-data:
+data: fetch_fred fetch_ff fetch_fomc
+
+fetch_fred:
 	@if [ ! -f data/raw/fred_monthly.parquet ]; then \
 		echo "Fetching FRED data..."; \
 		uv run python -m macrotones.data.fetch_fred; \
 	else \
 		echo "FRED data already exists, skipping..."; \
 	fi
+
+fetch_ff:
 	uv run python -m macrotones.data.fetch_ff
+
+fetch_fomc:
 	uv run python -m macrotones.data.fetch_fomc
 
 nlp:
@@ -28,6 +34,8 @@ backtest:
 
 report:
 	uv run python -m macrotones.backtest.reports
+	uv run python -m macrotones.backtest.report_regime || true
+	uv run python -m macrotones.backtest.diagnostics
 
 clean:
 	rm -rf data/interim/* data/processed/*
