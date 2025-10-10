@@ -2,6 +2,37 @@
 
 MacroTone reproduces a factor-allocation workflow that blends macro data, NLP features, and deterministic backtesting utilities. The project runs entirely with local commands; no cloud services are required.
 
+## Project Summary
+
+**Factor Timing Strategy Using Macroeconomic Regimes and NLP**  
+Contributors: Devang Ajmera, Vidit Pokharna, Osho Sharma
+
+### Motivation
+Factor investing (value, momentum, size) is often deployed statically, yet empirical work shows returns are regime-dependent. MacroTone pairs classic factor signals with NLP-derived macroeconomic regimes (FOMC minutes, macro releases) so the allocator can rotate exposures dynamically, improving risk-adjusted performance and drawdown control.
+
+### Research Questions
+- Can NLP on FOMC minutes and macro reports classify market regimes (expansion, slowdown, recession)?
+- Do factor returns (value, momentum, size) vary systematically across these regimes?
+- Does an ML-driven timing strategy improve Sharpe ratios and drawdown control relative to static allocations?
+
+### Data Sources
+- **WRDS**: CRSP stock returns, Compustat fundamentals, Fama-French factor libraries (via WRDS/Ken French).
+- **Public**: FOMC minutes (federalreserve.gov), FRED macro time series (GDP, CPI, economic releases).
+- **Optional**: Social sentiment feeds (e.g., X API) for macro commentary.
+
+### Methodology
+1. **NLP Regime Classification** – Apply FinBERT (or comparable transformer) to FOMC minutes/macro reports; label regimes as expansion vs. slowdown/recession.
+2. **Feature Engineering** – Combine factor returns, macro indicators, and NLP regime scores.
+3. **Modeling** – Use gradient boosting / random forests to predict next-period factor performance.
+4. **Allocation** – Overweight factors with the highest predicted returns while respecting turnover and cost constraints.
+5. **Backtesting** – Weekly rebalancing with realistic friction, benchmarked against buy-and-hold SPY and equal-weight factor allocations.
+
+### Commands & Validation
+- `uv run make run_all` – Executes the end-to-end quickstart (lint, tests, pipeline, diagnostics, Streamlit UI).
+- `uv run ruff check src ui` – Lint passed (no issues).
+- `uv run pytest -q` – All tests passed (NumPy emits a benign divide warning in deterministic seed tests).
+- `uv run make report` – Regenerates `data/processed/tearsheet.png` and `data/processed/report.html` used by the UI’s full-width tearsheet section.
+
 ## Quick Start (Local Only)
 
 ### One-button local run
