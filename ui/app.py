@@ -14,57 +14,82 @@ from macrotones.config.schema import ConfigModel
 st.set_page_config(page_title="MacroTone", layout="wide")
 
 
-def force_light_theme() -> None:
+# --- Dark theme hardening & typography ---
+def _dark_css():
+    import streamlit as st
+
     st.markdown(
         """
         <style>
-        /* Make ALL text dark, everywhere */
-        html, body, [data-testid="stAppViewContainer"], [data-testid="stSidebar"] {
-          color: #0f172a !important;
-          background: #ffffff !important;
-        }
-        /* Nuke any low-opacity overlays that can wash text out */
-        [data-testid="stAppViewContainer"] * { opacity: 1 !important; }
-        .stAlert, .stMetric, .stMarkdown, .stCaption, .stText, .stDataFrame, .stTable,
-        .stCheckbox, .stRadio, .stSelectbox, .stSlider,
-        .stTabs, .stButton, .stExpander {
-          color: #0f172a !important;
-        }
-        .metric-container {
-          background: rgba(255, 255, 255, 0.95);
-          padding: 16px;
-          border-radius: 16px;
-          box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
-          border: 1px solid #e2e8f0;
-        }
-        .stTabs [data-baseweb="tab"] {
-          font-weight: 600;
-          color: #0f172a !important;
-        }
-        .stTabs [data-baseweb="tab"][aria-selected="true"] {
-          background: linear-gradient(135deg, #2563eb, #3b82f6);
-          color: #ffffff !important;
-        }
-        /* Plot legends/ticks for embedded canvases (Plotly/Altair/Matplotlib) */
-        .js-plotly-plot,
-        .vega-embed,
-        .st-echarts,
-        svg text {
-          fill: #0f172a !important;
-          color: #0f172a !important;
-        }
+          :root {
+            --mt-bg: #0b1220;
+            --mt-panel: #0f172a;
+            --mt-text: #e5e7eb;
+            --mt-muted: #94a3b8;
+            --mt-accent: #60a5fa;
+          }
+          html, body, [data-testid="stAppViewContainer"] {
+            color: var(--mt-text) !important;
+            background: var(--mt-bg) !important;
+          }
+          [data-testid="stSidebar"] {
+            background: var(--mt-panel) !important;
+          }
+          /* make headings readable & consistent */
+          h1, h2, h3, h4, h5, h6,
+          .stMarkdown, .stText, .stCaption {
+            color: var(--mt-text) !important;
+          }
+          /* metrics look like polished cards */
+          .mt-kpi {
+            background: var(--mt-panel);
+            border: 1px solid rgba(148,163,184,.2);
+            border-radius: 14px;
+            padding: 14px 16px;
+          }
+          .mt-kpi-title {
+            font-size: .85rem;
+            color: var(--mt-muted);
+            margin-bottom: 6px;
+          }
+          .mt-kpi-value {
+            font-size: 1.9rem;
+            font-weight: 700;
+            letter-spacing: .2px;
+          }
+          /* images/plots on dark */
+          .js-plotly-plot,
+          .vega-embed,
+          svg text {
+            fill: var(--mt-text) !important;
+            color: var(--mt-text) !important;
+          }
         </style>
         """,
         unsafe_allow_html=True,
     )
 
 
-# Enforce light scheme & high contrast
-force_light_theme()
+_dark_css()
 
-TEXT_COLOR = "#0f172a"
-GRID_COLOR = "#e2e8f0"
-PLOTLY_CONFIG = {"displaylogo": False, "responsive": True}
+TEXT_COLOR = "#e5e7eb"
+GRID_COLOR = "#1f2937"
+PLOTLY_CONFIG = {
+    "displaylogo": False,
+    "modeBarButtonsToRemove": ["select2d", "lasso2d"],
+    "responsive": True,
+    "scrollZoom": False,
+}
+PLOTLY_LAYOUT_DARK = {
+    "font": {"color": TEXT_COLOR},
+    "paper_bgcolor": "rgba(0,0,0,0)",
+    "plot_bgcolor": "rgba(0,0,0,0)",
+}
+
+
+def show_plotly(fig: go.Figure) -> None:
+    fig.update_layout(**PLOTLY_LAYOUT_DARK)
+    st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
 
 
 def apply_plot_theme(fig: go.Figure, margin: dict | None = None) -> go.Figure:
@@ -75,7 +100,7 @@ def apply_plot_theme(fig: go.Figure, margin: dict | None = None) -> go.Figure:
         plot_bgcolor="rgba(0,0,0,0)",
         margin=margin or {"l": 10, "r": 20, "t": 60, "b": 10},
         legend={
-            "bgcolor": "rgba(255,255,255,0.8)",
+            "bgcolor": "rgba(15,18,32,0.8)",
             "bordercolor": GRID_COLOR,
             "font": {"color": TEXT_COLOR},
         },
@@ -137,6 +162,20 @@ def format_number(value: float, pct: bool = False) -> str:
     return f"{value:.1%}" if pct else f"{value:,.2f}"
 
 
+def kpi_card(title: str, value: str) -> None:
+    import streamlit as st
+
+    st.markdown(
+        f"""
+        <div class="mt-kpi">
+          <div class="mt-kpi-title">{title}</div>
+          <div class="mt-kpi-value">{value}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def compute_metrics(bt: pd.DataFrame, cfg: ConfigModel) -> dict[str, float]:
     if bt.empty:
         return {}
@@ -187,22 +226,17 @@ def overview_page(
     market_curve = loader.load_market_series(cum.index, config_path)
     market_equity = (1 + market_curve.fillna(0.0)).cumprod()
 
-    with st.container():
-        col1, col2, col3, col4, col5 = st.columns(5)
-        for col, (label, value, pct) in zip(
-            [col1, col2, col3, col4, col5],
-            [
-                ("Annual Return", metrics.get("Annual Return"), True),
-                ("Annual Volatility", metrics.get("Annual Volatility"), True),
-                ("Sharpe (Excess)", metrics.get("Sharpe (Excess)"), False),
-                ("Max Drawdown", metrics.get("Max Drawdown"), True),
-                ("Cumulative Return", metrics.get("Cumulative Return"), True),
-            ],
-            strict=False,
-        ):
-            col.markdown('<div class="metric-container">', unsafe_allow_html=True)
-            col.metric(label, format_number(value, pct))
-            col.markdown("</div>", unsafe_allow_html=True)
+    cols = st.columns(5, gap="small")
+    kpis = [
+        ("Annual Return", metrics.get("Annual Return"), True),
+        ("Annual Volatility", metrics.get("Annual Volatility"), True),
+        ("Sharpe (Excess)", metrics.get("Sharpe (Excess)"), False),
+        ("Max Drawdown", metrics.get("Max Drawdown"), True),
+        ("Cumulative Return", metrics.get("Cumulative Return"), True),
+    ]
+    for col, (title, val, pct) in zip(cols, kpis, strict=False):
+        with col:
+            kpi_card(title, format_number(val, pct))
 
     col_left, col_right = st.columns((2, 1))
     with col_left:
@@ -225,7 +259,7 @@ def overview_page(
         )
         eq_fig.update_layout(title="Equity Curve")
         apply_plot_theme(eq_fig)
-        st.plotly_chart(eq_fig, width="stretch", config=PLOTLY_CONFIG)
+        show_plotly(eq_fig)
 
     with col_right:
         tear_path = images.get("tearsheet")
@@ -246,7 +280,7 @@ def overview_page(
         )
         dd_fig.update_layout(title="Drawdown")
         apply_plot_theme(dd_fig)
-        st.plotly_chart(dd_fig, width="stretch", config=PLOTLY_CONFIG)
+        show_plotly(dd_fig)
 
     with col_right2:
         rs_fig = go.Figure()
@@ -259,7 +293,7 @@ def overview_page(
         )
         rs_fig.update_layout(title="Rolling Sharpe (min window 3, target 12)")
         apply_plot_theme(rs_fig)
-        st.plotly_chart(rs_fig, width="stretch", config=PLOTLY_CONFIG)
+        show_plotly(rs_fig)
 
 
 def signals_page(bt: pd.DataFrame, turnover: pd.DataFrame) -> None:
@@ -294,7 +328,7 @@ def signals_page(bt: pd.DataFrame, turnover: pd.DataFrame) -> None:
                 "x": 1,
             }
         )
-        st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
+        show_plotly(fig)
 
         heatmap = px.imshow(
             weights.T,
@@ -305,7 +339,7 @@ def signals_page(bt: pd.DataFrame, turnover: pd.DataFrame) -> None:
         )
         heatmap.update_layout(title="Weights Heatmap")
         apply_plot_theme(heatmap)
-        st.plotly_chart(heatmap, width="stretch", config=PLOTLY_CONFIG)
+        show_plotly(heatmap)
     else:
         st.info("Weight columns not available (expected columns prefixed with w_).")
 
@@ -325,7 +359,7 @@ def signals_page(bt: pd.DataFrame, turnover: pd.DataFrame) -> None:
         )
         fig.update_layout(title="Signal Scores")
         apply_plot_theme(fig)
-        st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
+        show_plotly(fig)
     else:
         st.info("Signal columns not available (expected columns prefixed with s_).")
 
@@ -341,7 +375,7 @@ def signals_page(bt: pd.DataFrame, turnover: pd.DataFrame) -> None:
         )
         apply_plot_theme(fig)
         fig.update_layout(xaxis_title="Date", yaxis_title="Turnover")
-        st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
+        show_plotly(fig)
     else:
         st.info("Rolling turnover parquet not found.")
 
@@ -368,7 +402,7 @@ def diagnostics_page(
             title="Rolling IC (36M)",
         )
         apply_plot_theme(fig)
-        cols[1].plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
+        show_plotly(fig)
     else:
         cols[1].info("Rolling IC file not found.")
 
@@ -386,7 +420,7 @@ def diagnostics_page(
             title="ΔSharpe by Factor",
         )
         apply_plot_theme(ablation_fig)
-        subcols[0].plotly_chart(ablation_fig, width="stretch", config=PLOTLY_CONFIG)
+        show_plotly(ablation_fig)
     else:
         subcols[0].info("Ablation summary not available.")
 
@@ -404,7 +438,7 @@ def diagnostics_page(
             title="Sharpe by Hyperparameters",
         )
         apply_plot_theme(sweep_fig)
-        subcols[1].plotly_chart(sweep_fig, width="stretch", config=PLOTLY_CONFIG)
+        show_plotly(sweep_fig)
     else:
         subcols[1].info("Sweep summary not available.")
 
