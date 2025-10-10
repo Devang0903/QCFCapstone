@@ -137,6 +137,7 @@ def _load_all(config_path: Path) -> dict[str, pd.DataFrame | Path | dict]:
     regime_summary = loader.load_regime_summary(config_path)
     regime_coverage = loader.load_regime_coverage(config_path)
     images = loader.get_report_images(config_path)
+    assets = loader.get_report_assets(config_path)
     return {
         "cfg": cfg,
         "backtest": backtest,
@@ -148,6 +149,7 @@ def _load_all(config_path: Path) -> dict[str, pd.DataFrame | Path | dict]:
         "regime_summary": regime_summary,
         "regime_coverage": regime_coverage,
         "images": images,
+        "assets": assets,
     }
 
 
@@ -174,6 +176,22 @@ def kpi_card(title: str, value: str) -> None:
         """,
         unsafe_allow_html=True,
     )
+
+
+# --- TEARSHEET RENDERING ------------------------------------------------------
+def render_tearsheet_large(
+    img_path: Path, html_path: Path | None = None
+) -> None:
+    st.markdown("### Tearsheet")
+    container = st.container()
+    with container:
+        st.image(str(img_path), caption=None, width="stretch", output_format="PNG")
+        cols = st.columns([1, 1, 1])
+        with cols[0]:
+            st.caption("High-level performance overview")
+        if html_path and html_path.exists():
+            with cols[2]:
+                st.link_button("Open full HTML report ↗︎", str(html_path))
 
 
 def compute_metrics(bt: pd.DataFrame, cfg: ConfigModel) -> dict[str, float]:
@@ -213,6 +231,7 @@ def overview_page(
     bt: pd.DataFrame,
     cfg: ConfigModel,
     images: dict[str, Path | None],
+    assets: dict[str, Path | None],
     config_path: Path,
 ) -> None:
     if bt.empty:
@@ -238,33 +257,32 @@ def overview_page(
         with col:
             kpi_card(title, format_number(val, pct))
 
-    col_left, col_right = st.columns((2, 1))
-    with col_left:
-        eq_fig = go.Figure()
-        eq_fig.add_trace(
-            go.Scatter(
-                x=cum.index,
-                y=cum.values,
-                name="Strategy",
-                line={"color": "#60a5fa", "width": 3},
-            )
+    eq_fig = go.Figure()
+    eq_fig.add_trace(
+        go.Scatter(
+            x=cum.index,
+            y=cum.values,
+            name="Strategy",
+            line={"color": "#60a5fa", "width": 3},
         )
-        eq_fig.add_trace(
-            go.Scatter(
-                x=market_equity.index,
-                y=market_equity.values,
-                name="Market",
-                line={"color": "#fbbf24", "width": 2, "dash": "dash"},
-            )
+    )
+    eq_fig.add_trace(
+        go.Scatter(
+            x=market_equity.index,
+            y=market_equity.values,
+            name="Market",
+            line={"color": "#fbbf24", "width": 2, "dash": "dash"},
         )
-        eq_fig.update_layout(title="Equity Curve")
-        apply_plot_theme(eq_fig)
-        show_plotly(eq_fig)
+    )
+    eq_fig.update_layout(title="Equity Curve")
+    apply_plot_theme(eq_fig)
+    show_plotly(eq_fig)
 
-    with col_right:
-        tear_path = images.get("tearsheet")
-        if tear_path:
-            st.image(str(tear_path), caption="Tearsheet", width="stretch")
+    tearsheet_png = assets.get("tearsheet")
+    report_html = assets.get("report_html")
+
+    if tearsheet_png:
+        render_tearsheet_large(tearsheet_png, report_html)
 
     col_left2, col_right2 = st.columns(2)
     with col_left2:
@@ -476,7 +494,7 @@ def main() -> None:
     tabs = st.tabs(["Overview", "Signals & Weights", "Diagnostics", "NLP Regimes"])
 
     with tabs[0]:
-        overview_page(bt, cfg, data["images"], config_path)
+        overview_page(bt, cfg, data["images"], data["assets"], config_path)
 
     with tabs[1]:
         signals_page(bt, data["turnover"])

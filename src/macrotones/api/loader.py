@@ -101,6 +101,20 @@ def get_report_images(
     }
 
 
+def get_report_assets(
+    config_path: Path | str = DEFAULT_CONFIG,
+) -> dict[str, Path | None]:
+    base = processed_path(config_path)
+    tearsheet = load_image(base / "tearsheet.png")
+    report_html = base / "report.html"
+    if not report_html.exists():
+        report_html = None
+    return {
+        "tearsheet": tearsheet,
+        "report_html": report_html,
+    }
+
+
 def pick_series(
     df: pd.DataFrame,
     candidates: Iterable[str],
