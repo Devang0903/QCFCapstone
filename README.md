@@ -5,7 +5,7 @@ MacroTone reproduces a factor-allocation workflow that blends macro data, NLP fe
 ## Project Summary
 
 **Factor Timing Strategy Using Macroeconomic Regimes and NLP**  
-Contributors: Devang Ajmera, Vidit Pokharna, Osho Sharma
+Contributors: Vidit Pokharna, Devang Ajmera, Osho Sharma
 
 ### Motivation
 Factor investing (value, momentum, size) is often deployed statically, yet empirical work shows returns are regime-dependent. MacroTone pairs classic factor signals with NLP-derived macroeconomic regimes (FOMC minutes, macro releases) so the allocator can rotate exposures dynamically, improving risk-adjusted performance and drawdown control.
@@ -28,7 +28,7 @@ Factor investing (value, momentum, size) is often deployed statically, yet empir
 5. **Backtesting** – Weekly rebalancing with realistic friction, benchmarked against buy-and-hold SPY and equal-weight factor allocations.
 
 ### Commands & Validation
-- `uv run make run_all` – Executes the end-to-end quickstart (lint, tests, pipeline, diagnostics, Streamlit UI).
+- `PYTHONPATH=src uv run make run_all` – One-line command that lint-checks, formats, runs tests, executes the full pipeline (NLP, features, training, backtests, diagnostics), and launches the Streamlit UI with the latest artifacts.
 - `uv run ruff check src ui` – Lint passed (no issues).
 - `uv run pytest -q` – All tests passed (NumPy emits a benign divide warning in deterministic seed tests).
 - `uv run make report` – Regenerates `data/processed/tearsheet.png` and `data/processed/report.html` used by the UI’s full-width tearsheet section.
@@ -87,10 +87,11 @@ The optional `uv run make all` target still executes the full pipeline end to en
 
 ## Generated Artifacts
 
-Running `uv run make report` produces:
+Running the end-to-end command (`PYTHONPATH=src uv run make run_all`) produces:
 
-- `data/processed/tearsheet.png` – equity, drawdown, rolling Sharpe, weight heatmap, and turnover plots.
-- `data/processed/report.html` – single-file summary with inline figures, config dump, ablation/sweep tables, and coverage stats.
-- `data/processed/regime_boxplot.png` plus associated CSV summaries.
+- `data/processed/tearsheet.png` – full tearsheet image (equity, drawdown, rolling Sharpe, weights, turnover) surfaced in the UI via the large “Tearsheet” section.
+- `data/processed/report.html` – standalone HTML report with inline figures, config snapshot, ablations, sweeps, and regime diagnostics (linked directly from the UI).
+- `data/processed/regime_summary.csv` / `regime_coverage.csv` – latest NLP regime outputs (mtime-busted loader ensures the UI always reads fresh files).
+- `data/processed/equity_curve.png`, `rolling_sharpe.png`, `ridge_coeffs.png`, `regime_boxplot.png` – supplementary charts referenced by the Streamlit application.
 
 All generated files are git-ignored so the working tree stays clean after local experimentation.
