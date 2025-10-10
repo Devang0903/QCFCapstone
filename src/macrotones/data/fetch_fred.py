@@ -6,9 +6,11 @@ CFG = yaml.safe_load(open("config/project.yaml"))
 RAW = Path(CFG["data"]["out_raw"])
 RAW.mkdir(parents=True, exist_ok=True)
 
+
 def _fred():
     api_key = os.getenv("FRED_API_KEY")
     return Fred(api_key=api_key)
+
 
 def main():
     fred = _fred()
@@ -30,6 +32,7 @@ def main():
     out_path = RAW / "fred_monthly.parquet"
     df.to_parquet(out_path)
     print(f"Saved {df.shape} -> {out_path}")
+
 
 if __name__ == "__main__":
     main()

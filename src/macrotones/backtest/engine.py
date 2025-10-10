@@ -1,33 +1,53 @@
 from __future__ import annotations
+
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
-from pathlib import Path
 import yaml
-from . import __package__  # noqa
-from macrotones.portfolio.allocators import build_weights
 
-def ann_ret(x): return (1 + x).prod() ** (12 / len(x)) - 1
-def ann_vol(x): return x.std() * np.sqrt(12)
-def sharpe_excess(x, rf): 
+from macrotones.portfolio.allocators import build_weights
+from macrotones.utils.seed import DEFAULT_SEED, set_global_seed
+
+from . import __package__  # noqa
+
+
+def ann_ret(x):
+    return (1 + x).prod() ** (12 / len(x)) - 1
+
+
+def ann_vol(x):
+    return x.std() * np.sqrt(12)
+
+
+def sharpe_excess(x, rf):
     excess = x - rf
     if excess.std() == 0 or np.isnan(excess.std()):
         return np.nan
     return (excess.mean() / excess.std()) * np.sqrt(12)
 
+
 def main():
+    set_global_seed(DEFAULT_SEED)
     cfg = yaml.safe_load(open("config/project.yaml"))
     pro = Path(cfg["data"]["out_processed"])
     raw = Path(cfg["data"]["out_raw"])
 
     preds = pd.read_parquet(pro / "preds.parquet")  # index: datetime (month-end)
-    ff = pd.read_parquet(raw / "ff" / "ff_monthly.parquet")  # has Mkt_RF, SMB, HML, UMD, RF
+    ff = pd.read_parquet(
+        raw / "ff" / "ff_monthly.parquet"
+    )  # has Mkt_RF, SMB, HML, UMD, RF
 
     # Align monthly index
     preds.index = pd.to_datetime(preds.index)
     ff.index = pd.to_datetime(ff.index)
 
     # Factor columns to trade & realized returns
-    factors = [c for c in ["Mkt_RF", "SMB", "HML", "UMD"] if c in preds.columns and c in ff.columns]
+    factors = [
+        c
+        for c in ["Mkt_RF", "SMB", "HML", "UMD"]
+        if c in preds.columns and c in ff.columns
+    ]
     if not factors:
         raise ValueError("No overlapping factor columns found in preds vs ff.")
 
@@ -62,11 +82,19 @@ def main():
 
         port_net = port_gross - cost
 
-        rows.append({
-            "date": t, "rf": rf, "port_ret_gross": port_gross, "port_ret": port_net,
-            "turnover": turnover, "cost": cost, **{f"ret_{f}": float(r[f]) for f in factors},
-            **{f"w_{f}": float(w.get(f, 0.0)) for f in factors}, **{f"s_{f}": float(score.get(f, 0.0)) for f in factors},
-        })
+        rows.append(
+            {
+                "date": t,
+                "rf": rf,
+                "port_ret_gross": port_gross,
+                "port_ret": port_net,
+                "turnover": turnover,
+                "cost": cost,
+                **{f"ret_{f}": float(r[f]) for f in factors},
+                **{f"w_{f}": float(w.get(f, 0.0)) for f in factors},
+                **{f"s_{f}": float(score.get(f, 0.0)) for f in factors},
+            }
+        )
 
         prev_w = w
 
@@ -78,12 +106,15 @@ def main():
     ar = ann_ret(bt["port_ret"])
     av = ann_vol(bt["port_ret"])
     shr = sharpe_excess(bt["port_ret"], bt["rf"])
-    mdd = ((bt["port_ret"] + 1).cumprod().div((bt["port_ret"] + 1).cumprod().cummax()) - 1).min()
+    mdd = (
+        (bt["port_ret"] + 1).cumprod().div((bt["port_ret"] + 1).cumprod().cummax()) - 1
+    ).min()
 
     print(f"  AnnRet: {ar:0.4f}")
     print(f"  AnnVol: {av:0.4f}")
     print(f"  Sharpe_excess: {shr:0.4f}")
     print(f"  MaxDD: {mdd:0.4f}")
+
 
 if __name__ == "__main__":
     main()

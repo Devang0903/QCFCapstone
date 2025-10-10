@@ -1,6 +1,6 @@
 export PYTHONPATH := src
 
-.PHONY: all data nlp features train backtest report clean fetch_fred fetch_ff fetch_fomc diag walkforward costs
+.PHONY: all data nlp nlp_full features train backtest report clean fetch_fred fetch_ff fetch_fomc diag walkforward costs test lint fmt type ci
 
 all: data nlp features train backtest report
 
@@ -21,6 +21,10 @@ fetch_fomc:
 	uv run python -m macrotones.data.fetch_fomc
 
 nlp:
+	uv run python -m macrotones.nlp.finbert_scoring
+
+nlp_full:
+	uv run python -m macrotones.data.fetch_fomc
 	uv run python -m macrotones.nlp.finbert_scoring
 
 features:
@@ -45,6 +49,20 @@ walkforward:
 
 costs:
 	uv run python -m macrotones.backtest.sweep_costs --costs "0,5,10,25"
+
+test:
+	uv run pytest -q
+
+lint:
+	uv run ruff check .
+
+fmt:
+	uv run black .
+
+type:
+	uv run mypy src
+
+ci: lint type test
 
 clean:
 	rm -rf data/interim/* data/processed/*
