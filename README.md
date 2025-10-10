@@ -33,65 +33,190 @@ Factor investing (value, momentum, size) is often deployed statically, yet empir
 - `uv run pytest -q` – All tests passed (NumPy emits a benign divide warning in deterministic seed tests).
 - `uv run make report` – Regenerates `data/processed/tearsheet.png` and `data/processed/report.html` used by the UI’s full-width tearsheet section.
 
-## Quick Start (Local Only)
+## Quick Start (one command)
 
-### One-button local run
 ```bash
-# cached NLP -> full pipeline -> reports/diagnostics -> opens UI
-PYTHONPATH=src uv run make run_all
-
-# headless (no UI), fastest path, still refreshes artifacts
-FAST=1 HEADLESS=1 PYTHONPATH=src uv run make quickstart
-
-# include full FOMC crawl (slow, polite), then run all
-RUN_NLP=full PYTHONPATH=src uv run make quickstart
+# End-to-end: lint/type/test → full factor/NLP pipeline → reports/diagnostics → launch UI
+PYTHONPATH=src uv run make quickstart
 ```
 
-The optional `uv run make all` target still executes the full pipeline end to end, but the sequence above keeps the workflow fast for day-to-day iteration.
+The quickstart orchestrator (`src/macrotones/quickstart.py`) supports toggles:
 
-> ℹ️ Legacy exploratory notebooks and ad-hoc scripts have intentionally been removed from the repository. All supported entry points are exposed either through the Makefile or the Python CLI described below.
+* `FAST=1` (skips slow sweeps; uses smaller windows)
+* `RUN_NLP=0/1` (skip/enable FOMC crawl + FinBERT scoring)
+* `HEADLESS=1` (don’t launch UI)
 
-## Quality Gates (Local)
+Examples:
 
-- Format: `uv run make fmt`
-- Lint: `uv run make lint`
-- Type check: `uv run make type`
-- Tests: `uv run make test`
-- Combined check: `uv run make ci`
-- Audit local datasets: `uv run make audit`
+```bash
+FAST=1 RUN_NLP=0 HEADLESS=1 PYTHONPATH=src uv run make quickstart
+```
 
-## Configuration & CLI
+---
 
-- Project settings live in [`config/project.yaml`](config/project.yaml). Key sections:
-  - `project`: date range, rebalance cadence, and benchmark column.
-  - `data`: paths for raw, interim, and processed outputs.
-  - `model`: horizon, walk-forward settings, and Ridge/softmax hyperparameter grids.
-  - `portfolio`: allocator choice, trade threshold, leverage/cash controls.
-  - `costs`: slippage model (`fixed`, `vol`, or `spread`) and parameters.
+## Dashboard (Streamlit)
 
-- The local CLI mirrors the Makefile targets and allows one-off execution with arbitrary configs:
+* Run locally:
 
-  ```bash
-  uv run python -m macrotones.cli backtest --config config/project.yaml
-  uv run python -m macrotones.cli report   --config config/project.yaml
-  ```
+```bash
+PYTHONPATH=src uv run make ui
+# or
+uv run streamlit run ui/app.py
+```
 
-  Every CLI invocation validates the config with Pydantic and prints the effective block before dispatching to the underlying module.
+* Theme: **dark** by default via `.streamlit/config.toml`.
+* All text/axes/legends are high-contrast; Plotly renders through a single helper with `config=` only (no deprecated kwargs).
+* **Tearsheet** now renders **full width** on the Overview tab, with a button to open the full HTML report.
+
+Artifacts the UI reads from `data/processed/`:
+
+* `tearsheet.png`, `report.html`
+* `backtest.parquet`, `ic_summary.csv`, `ic_rolling.parquet`
+* `regime_summary.csv`, `regime_coverage.csv`
+
+If the UI looks stale, re-run:
+
+```bash
+PYTHONPATH=src uv run make report
+```
+
+---
+
+## Reports & Artifacts
+
+Generate/refresh reports:
+
+```bash
+PYTHONPATH=src uv run make report
+```
+
+Outputs:
+
+* `data/processed/tearsheet.png` (equity, drawdown, rolling Sharpe with min-window fallback, weights heatmap, turnover)
+* `data/processed/report.html` (single-file summary)
+* `data/processed/equity_curve.png`, `rolling_sharpe.png`
+* `data/processed/backtest.parquet`, `preds.parquet`
+
+---
 
 ## NLP Regime Coverage
 
-- `uv run make nlp` runs the FinBERT scorer against the existing FOMC cache.
-- `uv run make nlp_full` fetches and scores the entire FOMC archive (long-running, performed once).
-- Monthly NLP coverage, token-limit hit rates, and regime summaries are persisted to `data/processed/regime_coverage.csv` and `data/processed/regime_summary.csv`.
-- The regime report (`uv run python -m macrotones.backtest.report_regime`) degrades gracefully when coverage is sparse and emits a coverage table alongside the box plot.
+Full crawl + scoring (may be slow/polite):
 
-## Generated Artifacts
+```bash
+PYTHONPATH=src uv run make nlp_full
+# or run separately:
+PYTHONPATH=src uv run make fetch_fomc
+PYTHONPATH=src uv run make nlp
+```
 
-Running the end-to-end command (`PYTHONPATH=src uv run make run_all`) produces:
+* Crawler saves normalized FOMC text under `data/raw/fomc/` (idempotent, hashed).
+* FinBERT scoring writes `data/interim/nlp_doc_scores.parquet` (doc cache) and
+  `data/interim/nlp_regime_scores.parquet`.
+* Feature builder prefers **_filled** NLP columns; regime report always produces:
 
-- `data/processed/tearsheet.png` – full tearsheet image (equity, drawdown, rolling Sharpe, weights, turnover) surfaced in the UI via the large “Tearsheet” section.
-- `data/processed/report.html` – standalone HTML report with inline figures, config snapshot, ablations, sweeps, and regime diagnostics (linked directly from the UI).
-- `data/processed/regime_summary.csv` / `regime_coverage.csv` – latest NLP regime outputs (mtime-busted loader ensures the UI always reads fresh files).
-- `data/processed/equity_curve.png`, `rolling_sharpe.png`, `ridge_coeffs.png`, `regime_boxplot.png` – supplementary charts referenced by the Streamlit application.
+  * `data/processed/regime_summary.csv`
+  * `data/processed/regime_coverage.csv`
+  * `data/processed/regime_boxplot.png`
 
-All generated files are git-ignored so the working tree stays clean after local experimentation.
+---
+
+## Quality Gates (local only)
+
+```bash
+# Lint/format
+uv run ruff check src ui
+uv run black --check .
+
+# Types
+uv run mypy src
+
+# Tests
+uv run pytest -q
+```
+
+Enable pre-commit hooks (optional):
+
+```bash
+uv run pre-commit install
+```
+
+---
+
+## Determinism / Seeds
+
+We set a global seed across Python/NumPy/sklearn/xgboost/(torch if present).
+Utility: `src/macrotones/utils/seed.py`. Entry points call it automatically.
+
+---
+
+## CLI (validated config)
+
+```bash
+# Validate config and run steps
+uv run python -m macrotones.cli features --config config/project.yaml
+uv run python -m macrotones.cli backtest --config config/project.yaml
+uv run python -m macrotones.cli report --config config/project.yaml
+
+# Other subcommands: crawl, score, diag, walkforward, costs
+```
+
+Config schema is enforced via Pydantic (`src/macrotones/config/schema.py`).
+
+---
+
+## Makefile Targets
+
+```bash
+make all           # data + nlp + features + train + backtest + report
+make nlp_full      # crawler + scorer
+make features
+make train
+make backtest
+make report
+make diag          # IC diagnostics
+make walkforward   # rolling OOS windows
+make costs         # cost/slippage sweep
+make sample_data   # small fixtures for local dev
+make audit         # data manifest check
+make quickstart    # one-button orchestrator
+```
+
+---
+
+## Data Audit (manifest)
+
+Integrity check for key files (SHA1/size/rows):
+
+```bash
+uv run python -m macrotones.tools.audit_data
+# Update manifest after intentional changes:
+uv run python -m macrotones.tools.audit_data --update
+```
+
+Writes/compares `data/manifest.json` for:
+
+* `data/raw/ff/ff_monthly.parquet`
+* `data/raw/fomc/*.txt` (aggregated)
+* `data/interim/nlp_doc_scores.parquet`
+* `data/processed/*`
+
+---
+
+## Troubleshooting
+
+* **Plotly deprecation warnings**: All figures must render via `show_plotly(fig)` which calls `st.plotly_chart(fig, config=PLOTLY_CONFIG)` (no deprecated kwargs).
+* **Rolling Sharpe empty early**: We use a **min window of 3** observations; expect the panel to populate after month 3.
+* **UI not updating NLP**: Re-run `make nlp_full` followed by `make report` (mtime-based cache busting is enabled).
+* **Too slow**: Use `FAST=1` with `make quickstart` to skip sweeps and shrink windows.
+
+---
+
+## Intentional Removals
+
+Legacy notebooks and scripts were removed/are unnecessary:
+
+* `*.ipynb`, `build_panel.py`, `fetch_compustat.py`, `fetch_crsp.py`,
+  `factor_exposures.py`, `predict.py`, `regime_label.py`, `costs.py`, `rebalance.py`
+
+The current pipeline replaces them with modular, tested components.
