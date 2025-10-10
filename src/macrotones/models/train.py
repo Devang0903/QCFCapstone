@@ -1,0 +1,175 @@
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from xgboost import XGBRegressor
+
+from macrotones.config.schema import ConfigModel, load_config
+from macrotones.models.baselines import fit_ridge, predict_ridge
+from macrotones.utils.seed import DEFAULT_SEED, set_global_seed
+
+CONFIG_PATH = Path("config/project.yaml")
+TARGETS = ["HML", "SMB", "UMD"]
+
+
+def expanding_splits(
+    n: int, min_train: int = 120, test_size: int = 1
+) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+    for test_end in range(min_train, n - test_size + 1):
+        train_idx = np.arange(0, test_end)
+        test_idx = np.arange(test_end, test_end + test_size)
+        yield train_idx, test_idx
+
+
+def _default_ridge_alpha(config: ConfigModel, override: float | None = None) -> float:
+    if override is not None:
+        return override
+    if config.model.ridge_alpha is not None:
+        return float(config.model.ridge_alpha)
+    return 3.0
+
+
+def _run_training(
+    config: ConfigModel,
+    ridge_alpha: float | None = None,
+    capture_coeffs: bool = False,
+) -> tuple[pd.DataFrame, dict[str, pd.DataFrame]]:
+    processed_dir = Path(config.data.out_processed)
+    processed_dir.mkdir(parents=True, exist_ok=True)
+
+    panel = pd.read_parquet(processed_dir / "panel.parquet")
+    X = panel.drop(columns=[*TARGETS, "Mkt_RF", "RF"])
+    Y = panel[TARGETS]
+
+    feature_columns = list(X.columns)
+    idx = X.index
+    alpha = _default_ridge_alpha(config, ridge_alpha)
+
+    preds = pd.DataFrame(index=idx, columns=TARGETS, dtype=float)
+    coeff_history: dict[str, list[pd.Series]] = {target: [] for target in TARGETS}
+    coeff_dates: dict[str, list[pd.Timestamp]] = {target: [] for target in TARGETS}
+
+    splits = expanding_splits(len(X), config.model.min_train_months, 1)
+
+    for ttrain, ttest in splits:
+        Xtr, Xte = X.iloc[ttrain], X.iloc[ttest]
+        non_all_nan_cols = Xtr.columns[Xtr.notna().any(axis=0)]
+        Xtr = Xtr[non_all_nan_cols]
+        Xte = Xte[non_all_nan_cols]
+        current_date = idx[ttest[0]]
+
+        for ycol in TARGETS:
+            ytr = Y[ycol].iloc[ttrain]
+
+            ridge_model = fit_ridge(Xtr, ytr, alpha=alpha)
+            ridge_pred = predict_ridge(ridge_model, Xte)
+
+            model = XGBRegressor(
+                n_estimators=200,
+                max_depth=3,
+                learning_rate=0.05,
+                subsample=0.8,
+                colsample_bytree=0.8,
+                random_state=42,
+            )
+            model.fit(Xtr, ytr)
+            xgb_pred = float(model.predict(Xte)[0])
+
+            preds.loc[current_date, ycol] = 0.5 * ridge_pred + 0.5 * xgb_pred
+
+            if capture_coeffs:
+                coef_series = pd.Series(0.0, index=feature_columns, dtype=float)
+                ridge_coefs = ridge_model.named_steps["ridge"].coef_
+                coef_series.loc[non_all_nan_cols] = ridge_coefs
+                coeff_history[ycol].append(coef_series)
+                coeff_dates[ycol].append(current_date)
+
+    out = pd.concat([preds, panel[["Mkt_RF", config.project.rf_col]]], axis=1).dropna()
+
+    coeff_frames: dict[str, pd.DataFrame] = {}
+    if capture_coeffs:
+        for target, series_list in coeff_history.items():
+            if not series_list:
+                continue
+            df = pd.DataFrame(
+                series_list,
+                index=pd.Index(coeff_dates[target], name="date"),
+            ).sort_index()
+            coeff_frames[target] = df
+
+    return out, coeff_frames
+
+
+def save_predictions(config: ConfigModel, preds: pd.DataFrame) -> None:
+    processed_dir = Path(config.data.out_processed)
+    out_path = processed_dir / "preds.parquet"
+    preds.to_parquet(out_path)
+    print(f"Saved predictions: {preds.shape} -> {out_path}")
+
+
+def plot_ridge_coeffs(
+    config: ConfigModel, coeff_frames: dict[str, pd.DataFrame]
+) -> None:
+    if not coeff_frames:
+        return
+
+    processed_dir = Path(config.data.out_processed)
+    processed_dir.mkdir(parents=True, exist_ok=True)
+
+    top_n = 5
+    window = 12
+    n_targets = len(coeff_frames)
+    fig, axes = plt.subplots(n_targets, 1, figsize=(10, 3 * n_targets), sharex=True)
+    if n_targets == 1:
+        axes = [axes]
+
+    for ax, (target, df) in zip(axes, coeff_frames.items(), strict=False):
+        df = df.sort_index()
+        if df.empty:
+            continue
+        top_features = df.abs().mean().nlargest(top_n).index
+        rolling = df[top_features].rolling(
+            window=window, min_periods=max(1, window // 3)
+        ).mean()
+        rolling.plot(ax=ax)
+        ax.set_title(f"Ridge coefficients (rolling {window}m) - {target}")
+        ax.set_ylabel("Coefficient")
+        ax.legend(loc="best")
+
+    axes[-1].set_xlabel("Date")
+    output_path = processed_dir / "ridge_coeffs.png"
+    fig.tight_layout()
+    fig.savefig(output_path, dpi=150)
+    plt.close(fig)
+    print(f"Saved ridge coefficient plot -> {output_path}")
+
+
+def train_models(
+    ridge_alpha: float | None = None,
+    capture_coeffs: bool = False,
+    save_outputs: bool = True,
+    config_path: Path = CONFIG_PATH,
+) -> tuple[pd.DataFrame, dict[str, pd.DataFrame]]:
+    config = load_config(config_path)
+    set_global_seed(DEFAULT_SEED)
+    preds, coeff_frames = _run_training(
+        config=config, ridge_alpha=ridge_alpha, capture_coeffs=capture_coeffs
+    )
+    if save_outputs:
+        save_predictions(config, preds)
+    return preds, coeff_frames
+
+
+def main() -> None:
+    config = load_config(CONFIG_PATH)
+    set_global_seed(DEFAULT_SEED)
+    preds, coeff_frames = train_models(capture_coeffs=True, save_outputs=True)
+    plot_ridge_coeffs(config, coeff_frames)
+
+
+if __name__ == "__main__":
+    main()

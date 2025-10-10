@@ -1,0 +1,4 @@
+regime,avg_port_ret,avg_excess_ret,vol_excess,n_obs,avg_nlp_cov_docs
+Neutral,0.01,0.008,0.012,5,3.0
+Risk-Off,-0.005,-0.007,0.009,3,2.0
+Risk-On,0.018,0.016,0.015,4,3.5
