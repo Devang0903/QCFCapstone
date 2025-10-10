@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import yaml
 
-CFG = yaml.safe_load(open("config/project.yaml"))
+from macrotones.utils.seed import DEFAULT_SEED, set_global_seed
+
+CFG: dict[str, Any] = yaml.safe_load(open("config/project.yaml"))
 INT = Path(CFG["data"]["out_interim"])
 PRO = Path(CFG["data"]["out_processed"])
 PRO.mkdir(parents=True, exist_ok=True)
@@ -45,7 +48,7 @@ def assign_regimes(series: pd.Series) -> pd.Series:
     return regimes
 
 
-def summarize_regime(df: pd.DataFrame) -> dict:
+def summarize_regime(df: pd.DataFrame) -> dict[str, float | int]:
     excess = df["port_ret"] - df["rf"]
     avg_excess = excess.mean()
     vol_excess = excess.std(ddof=0)
@@ -71,7 +74,23 @@ def save_plot(df: pd.DataFrame, out_path: Path) -> None:
     plt.close(fig)
 
 
+def select_return_columns(df: pd.DataFrame) -> tuple[str, str]:
+    ret_candidates = ["port_ret", "net_ret", "strategy"]
+    rf_candidates = ["rf", CFG["project"].get("rf_col", "RF")]
+    ret_col = next((col for col in ret_candidates if col in df.columns), None)
+    rf_col = next((col for col in rf_candidates if col in df.columns), None)
+    if ret_col is None:
+        raise KeyError(
+            "Backtest results require a return column (net_ret, port_ret, or strategy)."
+        )
+    if rf_col is None:
+        df["rf"] = 0.0
+        rf_col = "rf"
+    return ret_col, rf_col
+
+
 def main() -> None:
+    set_global_seed(DEFAULT_SEED)
     configure_logging()
     bt = pd.read_parquet(PRO / "backtest.parquet")
     nlp = pd.read_parquet(INT / "nlp_regime_scores.parquet")
@@ -82,6 +101,9 @@ def main() -> None:
     nlp_sel["nlp_cov_docs"] = nlp_sel.get("cov_docs", np.nan)
 
     df = bt.join(nlp_sel, how="left")
+    ret_col, rf_col = select_return_columns(df)
+    df["port_ret"] = df[ret_col]
+    df["rf"] = df[rf_col]
     series = df[series_name]
     if isinstance(series, pd.DataFrame):
         series = series.iloc[:, 0]
@@ -97,7 +119,7 @@ def main() -> None:
 
     df["regime"] = assign_regimes(series)
     df["nlp_cov_docs"] = df["nlp_cov_docs"].fillna(0)
-    summary = {}
+    summary: dict[str, dict[str, float | int]] = {}
     for label in REGIME_LABELS:
         subset = df[df["regime"] == label]
         if subset.empty:
@@ -119,6 +141,34 @@ def main() -> None:
     logging.info("Saved regime boxplot -> %s", out_png)
     print(f"Saved regime summary -> {out_csv}")
     print(f"Saved regime boxplot -> {out_png}")
+
+    coverage_path = PRO / "regime_coverage.csv"
+    doc_cache_path = INT / "nlp_doc_scores.parquet"
+    if doc_cache_path.exists():
+        doc_df = pd.read_parquet(doc_cache_path).copy()
+        if "doc_month" in doc_df.columns:
+            doc_df["doc_month"] = pd.to_datetime(doc_df["doc_month"])
+            if "token_limit_hit" not in doc_df.columns:
+                if "n_chunks" in doc_df.columns:
+                    doc_df["token_limit_hit"] = doc_df["n_chunks"].fillna(0) > 1
+                else:
+                    doc_df["token_limit_hit"] = False
+            grouped = doc_df.groupby(doc_df["doc_month"].dt.to_period("M"))
+            coverage = grouped.size().rename("docs").to_frame()
+            if "n_chunks" in doc_df.columns:
+                coverage["avg_chunks"] = grouped["n_chunks"].mean().fillna(0)
+            else:
+                coverage["avg_chunks"] = 0.0
+            coverage["token_limit_hits"] = grouped["token_limit_hit"].sum()
+            coverage = coverage.reset_index(names="doc_month")
+            coverage["doc_month"] = coverage["doc_month"].dt.to_timestamp("M")
+            coverage["token_hit_pct"] = (
+                coverage["token_limit_hits"] / coverage["docs"].replace(0, np.nan)
+            )
+            coverage.to_csv(coverage_path, index=False)
+            logging.info("Saved regime coverage -> %s", coverage_path)
+    else:
+        logging.info("Doc cache not found; skipping coverage table.")
 
 
 if __name__ == "__main__":

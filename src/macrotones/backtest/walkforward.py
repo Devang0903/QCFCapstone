@@ -1,33 +1,37 @@
+from __future__ import annotations
+
 import argparse
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
 import yaml
 
 from macrotones.portfolio.allocators import build_weights
+from macrotones.utils.seed import DEFAULT_SEED, set_global_seed
 
 
-def ann_ret(x):
-    return (1 + x).prod() ** (12 / len(x)) - 1
+def ann_ret(x: pd.Series) -> float:
+    return float((1 + x).prod() ** (12 / len(x)) - 1)
 
 
-def ann_vol(x):
-    return x.std() * np.sqrt(12)
+def ann_vol(x: pd.Series) -> float:
+    return float(x.std() * np.sqrt(12))
 
 
-def sharpe_excess(x, rf):
+def sharpe_excess(x: pd.Series, rf: pd.Series) -> float:
     excess = x - rf
     if excess.std() == 0 or np.isnan(excess.std()):
         return np.nan
-    return (excess.mean() / excess.std()) * np.sqrt(12)
+    return float((excess.mean() / excess.std()) * np.sqrt(12))
 
 
-def max_dd(x):
-    return ((1 + x).cumprod().div((1 + x).cumprod().cummax()) - 1).min()
+def max_dd(x: pd.Series) -> float:
+    return float(((1 + x).cumprod().div((1 + x).cumprod().cummax()) - 1).min())
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--train_years", type=int, default=10)
     parser.add_argument("--test_years", type=int, default=3)
@@ -36,7 +40,9 @@ def main():
     parser.add_argument("--end", type=str, default="2025-07-31")
     args = parser.parse_args()
 
-    cfg = yaml.safe_load(open("config/project.yaml"))
+    set_global_seed(DEFAULT_SEED)
+
+    cfg: dict[str, Any] = yaml.safe_load(open("config/project.yaml"))
     pro = Path(cfg["data"]["out_processed"])
     raw = Path(cfg["data"]["out_raw"])
 

@@ -1,13 +1,18 @@
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
 import numpy as np
 import pandas as pd
 
 
-def _safe_series(x, index):
+def _safe_series(x: object, index: pd.Index) -> pd.Series:
     s = pd.Series(x, index=index)
     return s.fillna(0.0).replace([np.inf, -np.inf], 0.0)
 
 
-def get_vol(hist_df: pd.DataFrame, window: int = 12) -> pd.Series:
+def get_vol(hist_df: pd.DataFrame | None, window: int = 12) -> pd.Series:
     if hist_df is None or hist_df.empty:
         return pd.Series(np.nan, index=[])
     vol = hist_df.rolling(window).std().iloc[-1]
@@ -15,7 +20,10 @@ def get_vol(hist_df: pd.DataFrame, window: int = 12) -> pd.Series:
 
 
 def sharpe_score(
-    pred_mu: pd.Series, hist_df: pd.DataFrame, long_only: bool = True, window: int = 12
+    pred_mu: pd.Series,
+    hist_df: pd.DataFrame | None,
+    long_only: bool = True,
+    window: int = 12,
 ) -> pd.Series:
     vol = get_vol(hist_df, window).reindex(pred_mu.index)
     vol = vol.replace(0, np.nan)
@@ -69,7 +77,9 @@ def softmax_weights(
     return (a / denom).reindex(s.index).fillna(0.0)
 
 
-def trailing_cov(returns_df: pd.DataFrame, window: int = 36) -> pd.DataFrame | None:
+def trailing_cov(
+    returns_df: pd.DataFrame | None, window: int = 36
+) -> pd.DataFrame | None:
     if returns_df is None or returns_df.empty:
         return None
     tail = returns_df.dropna().tail(window)
@@ -79,7 +89,10 @@ def trailing_cov(returns_df: pd.DataFrame, window: int = 36) -> pd.DataFrame | N
 
 
 def postprocess_weights(
-    w_raw: pd.Series, prev_w: pd.Series | None, hist_returns: pd.DataFrame, cfg: dict
+    w_raw: pd.Series,
+    prev_w: pd.Series | None,
+    hist_returns: pd.DataFrame | None,
+    cfg: Mapping[str, Any],
 ) -> tuple[pd.Series, float]:
     w = w_raw.copy()
 
@@ -117,8 +130,8 @@ def postprocess_weights(
 
 def build_weights(
     pred_mu: pd.Series,
-    hist_df: pd.DataFrame,
-    cfg: dict,
+    hist_df: pd.DataFrame | None,
+    cfg: Mapping[str, Any],
     prev_w: pd.Series | None = None,
 ) -> tuple[pd.Series, float, pd.Series]:
     long_only = bool(cfg.get("long_only", True))
@@ -130,10 +143,12 @@ def build_weights(
     else:
         alloc = str(cfg.get("allocator", "softmax")).lower()
         if alloc == "softmax":
+            k_top_cfg = cfg.get("k_top")
+            k_top = int(k_top_cfg) if isinstance(k_top_cfg, int | float) else None
             w_raw = softmax_weights(
                 score,
                 temperature=float(cfg.get("temperature", 1.0)),
-                k_top=cfg.get("k_top"),
+                k_top=k_top,
                 long_only=long_only,
             )
         elif alloc == "topk":
@@ -141,7 +156,13 @@ def build_weights(
         else:
             w_raw = proportional_weights(score, long_only=long_only)
 
+    hist_subset = (
+        hist_df.reindex(columns=pred_mu.index) if hist_df is not None else None
+    )
     w, turnover = postprocess_weights(
-        w_raw, prev_w, hist_df.reindex(columns=pred_mu.index), cfg
+        w_raw,
+        prev_w,
+        hist_subset,
+        cfg,
     )
     return w, turnover, score

@@ -1,0 +1,22 @@
+# Python caches and virtualenvs
+__pycache__/
+*.py[cod]
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.venv/
+
+# Editor/OS metadata
+.DS_Store
+
+# Data artifacts
+data/raw/
+data/interim/
+data/processed/
+!data/raw/.gitkeep
+!data/interim/.gitkeep
+!data/processed/.gitkeep
+
+# Reports & figures (regenerated)
+tearsheet.png
+report.html

@@ -1,12 +1,18 @@
+from __future__ import annotations
+
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
 import yaml
 
+from macrotones.utils.seed import DEFAULT_SEED, set_global_seed
 
-def main():
-    cfg = yaml.safe_load(open("config/project.yaml"))
+
+def main() -> None:
+    set_global_seed(DEFAULT_SEED)
+    cfg: dict[str, Any] = yaml.safe_load(open("config/project.yaml"))
     pro = Path(cfg["data"]["out_processed"])
     raw = Path(cfg["data"]["out_raw"])
 

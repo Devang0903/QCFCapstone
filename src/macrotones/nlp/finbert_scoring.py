@@ -4,11 +4,14 @@ import hashlib
 import logging
 from collections.abc import Iterable, Iterator
 from pathlib import Path
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
 import torch
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
+from transformers.modeling_utils import PreTrainedModel
+from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 RAW = Path("data/raw/fomc")
 INT = Path("data/interim")
@@ -44,7 +47,7 @@ def sha1_text(text: str) -> str:
 
 
 def chunk_by_tokens(
-    tokenizer: AutoTokenizer, text: str, token_limit: int
+    tokenizer: PreTrainedTokenizerBase, text: str, token_limit: int
 ) -> Iterator[str]:
     encoded = tokenizer(
         text,
@@ -84,7 +87,11 @@ def chunk_by_chars(text: str) -> Iterator[str]:
 
 
 def score_chunks(
-    tokenizer, model, chunks: Iterable[str], device: torch.device, token_limit: int
+    tokenizer: PreTrainedTokenizerBase,
+    model: PreTrainedModel,
+    chunks: Iterable[str],
+    device: torch.device,
+    token_limit: int,
 ) -> np.ndarray:
     probs = []
     for chunk in chunks:
@@ -121,7 +128,12 @@ def parse_doc_date(path: Path) -> pd.Timestamp | None:
 
 
 def score_document(
-    path: Path, text: str, tokenizer, model, device, token_limit: int
+    path: Path,
+    text: str,
+    tokenizer: PreTrainedTokenizerBase,
+    model: PreTrainedModel,
+    device: torch.device,
+    token_limit: int,
 ) -> tuple[np.ndarray, int]:
     chunks = list(chunk_by_tokens(tokenizer, text, token_limit))
     if not chunks:
@@ -179,14 +191,20 @@ def main() -> None:
     cache_df = load_doc_cache()
     cache_by_hash = {row.sha1: row for row in cache_df.itertuples()}
 
-    tokenizer = AutoTokenizer.from_pretrained(MODEL)
-    model = AutoModelForSequenceClassification.from_pretrained(MODEL)
+    tokenizer = cast(
+        PreTrainedTokenizerBase,
+        AutoTokenizer.from_pretrained(MODEL),  # type: ignore[no-untyped-call]
+    )
+    model = cast(
+        PreTrainedModel,
+        AutoModelForSequenceClassification.from_pretrained(MODEL),
+    )
     model.eval()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if device.type == "cuda":
-        model.to(device)
+        model = cast(PreTrainedModel, cast(Any, model).to(device))
     else:
-        model.to("cpu")
+        model = cast(PreTrainedModel, cast(Any, model).to("cpu"))
 
     doc_rows = []
     token_limit = int(

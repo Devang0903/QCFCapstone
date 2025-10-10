@@ -1,6 +1,6 @@
 export PYTHONPATH := src
 
-.PHONY: all data nlp nlp_full features train backtest report clean fetch_fred fetch_ff fetch_fomc diag walkforward costs test lint fmt type ci
+.PHONY: all data nlp nlp_full features train backtest report clean fetch_fred fetch_ff fetch_fomc diag walkforward costs sample_data ui quickstart run_all test lint fmt type ci audit
 
 all: data nlp features train backtest report
 
@@ -48,7 +48,19 @@ walkforward:
 	uv run python -m macrotones.backtest.walkforward --train_years 10 --test_years 3 --step_years 3
 
 costs:
-	uv run python -m macrotones.backtest.sweep_costs --costs "0,5,10,25"
+	uv run python -m macrotones.backtest.sweep_costs --fixed-bps "0,5,10,25" --vol-k "0.5,1.0" --spread-bps "5,10"
+
+sample_data:
+	uv run python -m macrotones.tools.sample_data
+
+ui:
+	uv run streamlit run ui/app.py
+
+quickstart:
+	uv run python -m macrotones.quickstart
+
+run_all: ## Full quickstart + UI (same as 'quickstart')
+	$(MAKE) quickstart
 
 test:
 	uv run pytest -q
@@ -62,7 +74,13 @@ fmt:
 type:
 	uv run mypy src
 
-ci: lint type test
+ci:
+	$(MAKE) lint
+	$(MAKE) type
+	$(MAKE) test
+
+audit:
+	uv run python -m macrotones.tools.audit_data
 
 clean:
 	rm -rf data/interim/* data/processed/*

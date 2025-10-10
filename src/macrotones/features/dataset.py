@@ -11,10 +11,10 @@ INT.mkdir(parents=True, exist_ok=True)
 PRO.mkdir(parents=True, exist_ok=True)
 
 TARGETS = ["HML", "SMB", "UMD"]  # predict next-month returns of these factors
-REQUIRED_FF_COLS = set(TARGETS + ["Mkt_RF", "RF"])
+REQUIRED_FF_COLS = set(TARGETS) | {"Mkt_RF", "RF"}
 
 
-def main():
+def main() -> None:
     # --- Load ---
     fred = pd.read_parquet(RAW / "fred_monthly.parquet").sort_index()
     ff = pd.read_parquet(RAW / "ff/ff_monthly.parquet").sort_index()
@@ -28,7 +28,8 @@ def main():
         lag_nlp = int(CFG.get("lags", {}).get("nlp_months", 1))
         preferred_cols = [c for c in nlp.columns if c.endswith("_filled")]
         retain_cols = sorted(
-            set(preferred_cols + ["pos_minus_neg", "pos_minus_neg_filled", "cov_docs"])
+            set(preferred_cols)
+            | {"pos_minus_neg", "pos_minus_neg_filled", "cov_docs"}
         )
         existing_cols = [c for c in retain_cols if c in nlp.columns]
         if not existing_cols:
@@ -53,9 +54,9 @@ def main():
     lag_cfg = CFG.get("lags", {})
     global_fred_lag = int(lag_cfg.get("fred_months", 1))
     fred_lagged = fred.shift(global_fred_lag).copy()
-    for col, l in lag_cfg.items():
-        if col in fred.columns and isinstance(l, (int, float)):
-            fred_lagged[col] = fred[col].shift(global_fred_lag + int(l))
+    for col, lag_value in lag_cfg.items():
+        if col in fred.columns and isinstance(lag_value, int | float):
+            fred_lagged[col] = fred[col].shift(global_fred_lag + int(lag_value))
 
     # keep TERM_SPREAD computed after lagging yields
     if {"DGS10", "DGS1"} <= set(fred_lagged.columns):
@@ -77,8 +78,8 @@ def main():
     # --- Build final panel and clean ---
     data = pd.concat([X, Y, aux], axis=1)
 
-    # Drop rows where target variables are missing, but keep rows where only NLP features are missing
-    target_cols = TARGETS + ["Mkt_RF", "RF"]
+    # Drop rows missing targets while allowing optional NLP gaps.
+    target_cols = [*TARGETS, "Mkt_RF", "RF"]
     data = data.dropna(subset=target_cols).sort_index()
 
     if data.empty:
