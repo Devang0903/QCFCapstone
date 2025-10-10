@@ -1,38 +1,81 @@
+from __future__ import annotations
+
 import argparse
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
 import yaml
 
+from macrotones.backtest.utils import (
+    apply_trade_threshold,
+    compute_slippage,
+    enforce_leverage_constraints,
+    is_rebalance_date,
+)
+from macrotones.config.schema import SlippageModel
 from macrotones.portfolio.allocators import build_weights
+from macrotones.utils.seed import DEFAULT_SEED, set_global_seed
 
 
-def ann_ret(x):
-    return (1 + x).prod() ** (12 / len(x)) - 1
+def ann_ret(x: pd.Series) -> float:
+    return float((1 + x).prod() ** (12 / len(x)) - 1)
 
 
-def ann_vol(x):
-    return x.std() * np.sqrt(12)
+def ann_vol(x: pd.Series) -> float:
+    return float(x.std() * np.sqrt(12))
 
 
-def sharpe_excess(x, rf):
+def sharpe_excess(x: pd.Series, rf: pd.Series) -> float:
     excess = x - rf
     if excess.std() == 0 or np.isnan(excess.std()):
         return np.nan
-    return (excess.mean() / excess.std()) * np.sqrt(12)
+    return float((excess.mean() / excess.std()) * np.sqrt(12))
 
 
-def max_dd(x):
-    return ((1 + x).cumprod().div((1 + x).cumprod().cummax()) - 1).min()
+def max_dd(x: pd.Series) -> float:
+    return float(((1 + x).cumprod().div((1 + x).cumprod().cummax()) - 1).min())
 
 
-def main():
+def parse_grid(raw: str) -> list[float]:
+    raw = (raw or "").strip()
+    if not raw:
+        return []
+    return [float(x.strip()) for x in raw.split(",") if x.strip()]
+
+
+def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--costs", type=str, default="0,5,10,15,25")
+    parser.add_argument(
+        "--fixed-bps",
+        type=str,
+        default="0,5,10,25",
+        help="Comma-separated list of fixed slippage bps to evaluate.",
+    )
+    parser.add_argument(
+        "--costs",
+        type=str,
+        default=None,
+        help="Alias for --fixed-bps (comma-separated list of fixed slippage bps).",
+    )
+    parser.add_argument(
+        "--vol-k",
+        type=str,
+        default="0.5,1.0",
+        help="Comma-separated list of k multipliers for volatility slippage.",
+    )
+    parser.add_argument(
+        "--spread-bps",
+        type=str,
+        default="5,10",
+        help="Comma-separated list of spread proxy bps to evaluate.",
+    )
     args = parser.parse_args()
 
-    cfg = yaml.safe_load(open("config/project.yaml"))
+    set_global_seed(DEFAULT_SEED)
+
+    cfg: dict[str, Any] = yaml.safe_load(open("config/project.yaml"))
     pro = Path(cfg["data"]["out_processed"])
     raw = Path(cfg["data"]["out_raw"])
 
@@ -51,46 +94,75 @@ def main():
         print("No overlapping factor columns found.")
         return
 
-    # Parse costs
-    cost_bps_list = [float(x.strip()) for x in args.costs.split(",")]
+    fixed_source = args.costs if args.costs else args.fixed_bps
+    fixed_grid = parse_grid(fixed_source)
+    vol_grid = parse_grid(args.vol_k)
+    spread_grid = parse_grid(args.spread_bps)
+
+    cfg_port = cfg.get("portfolio", {}).copy()
+    cfg_costs_base = dict(cfg.get("costs", {}))
+    if "fixed_bps" not in cfg_costs_base and "bps_per_turnover" in cfg_costs_base:
+        cfg_costs_base["fixed_bps"] = cfg_costs_base.get("bps_per_turnover", 0.0)
+    cfg_costs_base.setdefault(
+        "model",
+        cfg_costs_base.get("slippage_model", SlippageModel.FIXED.value),
+    )
+    rebalance_freq = cfg.get("project", {}).get("rebalance", "M")
+    trade_eps = float(cfg_port.get("trade_threshold", 0.0))
+    borrow_cap = cfg_port.get("borrow_cap")
+    floor_cash = cfg_port.get("floor_cash")
+
+    scenarios: list[tuple[SlippageModel, float]] = []
+    scenarios.extend((SlippageModel.FIXED, val) for val in fixed_grid)
+    scenarios.extend((SlippageModel.VOL, val) for val in vol_grid)
+    scenarios.extend((SlippageModel.SPREAD, val) for val in spread_grid)
+    if not scenarios:
+        default_param = float(cfg_costs_base.get("fixed_bps", 0.0))
+        scenarios.append((SlippageModel.FIXED, default_param))
 
     results = []
 
-    for cost_bps in cost_bps_list:
-        # Update config for this cost level
-        cfg_port = cfg.get("portfolio", {}).copy()
-        cfg_port["cost_bps"] = cost_bps
+    for model, param in scenarios:
+        costs_cfg = cfg_costs_base.copy()
+        costs_cfg["model"] = model.value
+        if model == SlippageModel.FIXED:
+            costs_cfg["fixed_bps"] = param
+        elif model == SlippageModel.VOL:
+            costs_cfg["vol_k"] = param
+        elif model == SlippageModel.SPREAD:
+            costs_cfg["spread_bps"] = param
 
-        # Run backtest with this cost level
-        port_rets = []
-        prev_w = None
+        net_returns = []
+        prev_w = pd.Series(0.0, index=factors)
 
         for t in preds.index:
-            # Get trailing history for vol estimation
             hist_slice = ff.loc[:t].dropna()
             if len(hist_slice) > 0:
                 hist_slice = hist_slice[factors]
+            else:
+                hist_slice = None
 
-            # Get predictions and realized returns
             mu = preds.loc[t, factors]
             r = ff.loc[t, factors]
             rf = float(ff.loc[t, "RF"]) if "RF" in ff.columns else 0.0
 
-            # Build weights using existing allocator logic
-            w, turnover, score = build_weights(mu, hist_slice, cfg_port, prev_w=prev_w)
+            w, _turnover, score = build_weights(mu, hist_slice, cfg_port, prev_w=prev_w)
+            w_series = pd.Series(w).reindex(factors).fillna(0.0)
 
-            # Portfolio return
-            port_gross = rf + float((w * r).sum())
+            if not is_rebalance_date(t, rebalance_freq):
+                adj_w = prev_w.copy()
+                delta = adj_w - prev_w
+            else:
+                adj_w, delta, _ = apply_trade_threshold(w_series, prev_w, trade_eps)
+                adj_w = enforce_leverage_constraints(adj_w, borrow_cap, floor_cash)
+                delta = adj_w - prev_w
 
-            # Trading costs
-            cost = turnover * (cost_bps * 1e-4)
-            port_net = port_gross - cost
+            port_gross = rf + float((adj_w * r).sum())
+            slip = compute_slippage(costs_cfg, delta, hist_slice)
+            net_returns.append(port_gross - slip)
+            prev_w = adj_w
 
-            port_rets.append(port_net)
-            prev_w = w
-
-        # Compute metrics
-        port_series = pd.Series(port_rets, index=preds.index)
+        port_series = pd.Series(net_returns, index=preds.index)
         rf_series = (
             ff["RF"].reindex(preds.index)
             if "RF" in ff.columns
@@ -104,7 +176,8 @@ def main():
 
         results.append(
             {
-                "cost_bps": cost_bps,
+                "model": model.value,
+                "parameter": param,
                 "ann_ret": ar,
                 "ann_vol": av,
                 "sharpe_excess": shr,
@@ -113,7 +186,8 @@ def main():
         )
 
         print(
-            f"Cost {cost_bps:2.0f} bps: Sharpe {shr:.3f}, Return {ar:.3f}, Vol {av:.3f}"
+            f"Model {model.value:7s} param {param:6.2f}: "
+            f"Sharpe {shr:.3f}, Return {ar:.3f}, Vol {av:.3f}"
         )
 
     # Save results

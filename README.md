@@ -1,29 +1,65 @@
 # MacroTone: ML + NLP for Factor Allocation
 
-Quick start
+MacroTone reproduces a factor-allocation workflow that blends macro data, NLP features, and deterministic backtesting utilities. The project runs entirely with local commands; no cloud services are required.
 
+## Quick Start (Local Only)
+
+### One-button local run
 ```bash
-PYTHONPATH=src uv run make all
+# cached NLP -> full pipeline -> reports/diagnostics -> opens UI
+PYTHONPATH=src uv run make run_all
+
+# headless (no UI), fastest path, still refreshes artifacts
+FAST=1 HEADLESS=1 PYTHONPATH=src uv run make quickstart
+
+# include full FOMC crawl (slow, polite), then run all
+RUN_NLP=full PYTHONPATH=src uv run make quickstart
 ```
 
-## Quality gates
+The optional `uv run make all` target still executes the full pipeline end to end, but the sequence above keeps the workflow fast for day-to-day iteration.
+
+> ℹ️ Legacy exploratory notebooks and ad-hoc scripts have intentionally been removed from the repository. All supported entry points are exposed either through the Makefile or the Python CLI described below.
+
+## Quality Gates (Local)
 
 - Format: `uv run make fmt`
 - Lint: `uv run make lint`
-- Types: `uv run make type`
+- Type check: `uv run make type`
 - Tests: `uv run make test`
-- Combined CI check: `uv run make ci`
+- Combined check: `uv run make ci`
+- Audit local datasets: `uv run make audit`
 
-Notes
-- Data pipeline fetches FRED, Fama-French (FF3 + UMD), and FOMC minutes (HTML/PDF → text) with polite rate limits.
-- NLP features are built with FinBERT tone and aggregated monthly.
-- Features apply release lags per `config/project.yaml`; `TERM_SPREAD` recomputed after lagging.
-- Models ensemble XGBoost with Ridge; portfolio supports `topk`, `softmax`, and `sharpe` allocators with turnover costs.
-- Reports save `equity_curve.png` and `rolling_sharpe.png`; the regime report now auto-generates quantile regimes even with sparse NLP coverage.
-- IC diagnostics are computed using predictions at month *t* versus realized factor returns at *t+1* (no look-ahead), and `Mkt_RF` is excluded from IC reporting.
+## Configuration & CLI
+
+- Project settings live in [`config/project.yaml`](config/project.yaml). Key sections:
+  - `project`: date range, rebalance cadence, and benchmark column.
+  - `data`: paths for raw, interim, and processed outputs.
+  - `model`: horizon, walk-forward settings, and Ridge/softmax hyperparameter grids.
+  - `portfolio`: allocator choice, trade threshold, leverage/cash controls.
+  - `costs`: slippage model (`fixed`, `vol`, or `spread`) and parameters.
+
+- The local CLI mirrors the Makefile targets and allows one-off execution with arbitrary configs:
+
+  ```bash
+  uv run python -m macrotones.cli backtest --config config/project.yaml
+  uv run python -m macrotones.cli report   --config config/project.yaml
+  ```
+
+  Every CLI invocation validates the config with Pydantic and prints the effective block before dispatching to the underlying module.
 
 ## NLP Regime Coverage
 
-- Run `make nlp_full` to crawl & score the full FOMC archive (slow during the first build).
-- Filled NLP tone features apply a 3-month half-life exponential decay to bridge sparse months.
-- The regime report degrades gracefully with partial coverage and assigns regimes using quantiles.
+- `uv run make nlp` runs the FinBERT scorer against the existing FOMC cache.
+- `uv run make nlp_full` fetches and scores the entire FOMC archive (long-running, performed once).
+- Monthly NLP coverage, token-limit hit rates, and regime summaries are persisted to `data/processed/regime_coverage.csv` and `data/processed/regime_summary.csv`.
+- The regime report (`uv run python -m macrotones.backtest.report_regime`) degrades gracefully when coverage is sparse and emits a coverage table alongside the box plot.
+
+## Generated Artifacts
+
+Running `uv run make report` produces:
+
+- `data/processed/tearsheet.png` – equity, drawdown, rolling Sharpe, weight heatmap, and turnover plots.
+- `data/processed/report.html` – single-file summary with inline figures, config dump, ablation/sweep tables, and coverage stats.
+- `data/processed/regime_boxplot.png` plus associated CSV summaries.
+
+All generated files are git-ignored so the working tree stays clean after local experimentation.
