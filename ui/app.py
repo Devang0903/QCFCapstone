@@ -89,7 +89,7 @@ PLOTLY_LAYOUT_DARK = {
 
 def show_plotly(fig: go.Figure) -> None:
     fig.update_layout(**PLOTLY_LAYOUT_DARK)
-    st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
+    st.plotly_chart(fig, config=PLOTLY_CONFIG)
 
 
 def apply_plot_theme(fig: go.Figure, margin: dict | None = None) -> go.Figure:
