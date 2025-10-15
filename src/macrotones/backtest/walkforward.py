@@ -104,7 +104,7 @@ def main() -> None:
             rf = float(test_ff.loc[t, "RF"]) if "RF" in test_ff.columns else 0.0
 
             # Build weights using existing allocator logic
-            w, turnover, score = build_weights(mu, hist_slice, cfg_port, prev_w=prev_w)
+            w, turnover, _score = build_weights(mu, hist_slice, cfg_port, prev_w=prev_w)
 
             # Portfolio return
             port_gross = rf + float((w * r).sum())

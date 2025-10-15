@@ -108,13 +108,12 @@ class PortfolioConfig(BaseModel):
 
     @field_validator("temperature")
     @classmethod
-    def _validate_temperature(
-        cls, temperature: float, info: dict[str, Any]
-    ) -> float:
+    def _validate_temperature(cls, temperature: float, info: dict[str, Any]) -> float:
         allocator = info.data.get("allocator") if getattr(info, "data", None) else None
         if allocator == AllocatorType.SOFTMAX and temperature <= 0:
             raise ValueError("temperature must be > 0 for softmax allocator")
         return temperature
+
 
 class ConfigModel(BaseModel):
     project: ProjectConfig

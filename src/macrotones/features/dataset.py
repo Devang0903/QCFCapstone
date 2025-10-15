@@ -28,8 +28,7 @@ def main() -> None:
         lag_nlp = int(CFG.get("lags", {}).get("nlp_months", 1))
         preferred_cols = [c for c in nlp.columns if c.endswith("_filled")]
         retain_cols = sorted(
-            set(preferred_cols)
-            | {"pos_minus_neg", "pos_minus_neg_filled", "cov_docs"}
+            set(preferred_cols) | {"pos_minus_neg", "pos_minus_neg_filled", "cov_docs"}
         )
         existing_cols = [c for c in retain_cols if c in nlp.columns]
         if not existing_cols:

@@ -36,7 +36,7 @@ Factor investing (value, momentum, size) is often deployed statically, yet empir
 ## Quick Start (one command)
 
 ```bash
-# End-to-end: lint/type/test → full factor/NLP pipeline → reports/diagnostics → launch UI
+# end-to-end: lint/type/test → full factor/NLP pipeline → reports/diagnostics → launch UI
 PYTHONPATH=src uv run make quickstart
 ```
 

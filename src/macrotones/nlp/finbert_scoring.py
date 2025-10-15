@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any, cast
@@ -189,6 +190,47 @@ def main() -> None:
         return
 
     cache_df = load_doc_cache()
+    if os.environ.get("MACROTONES_SKIP_NLP") == "1":
+        if cache_df.empty:
+            logging.warning(
+                "MACROTONES_SKIP_NLP=1 but NLP cache is empty; skipping aggregation."
+            )
+            return
+        doc_df = cache_df.copy()
+        if "doc_month" in doc_df.columns:
+            doc_df["doc_month"] = pd.to_datetime(doc_df["doc_month"])
+        else:
+            doc_df["doc_month"] = [
+                parse_doc_date(Path(p)) for p in doc_df["path"].astype(str)
+            ]
+        doc_df = doc_df.dropna(subset=["doc_month", "pos", "neu", "neg"])
+        if doc_df.empty:
+            logging.warning(
+                "MACROTONES_SKIP_NLP=1 but cache lacks usable sentiment columns."
+            )
+            return
+        monthly = aggregate_monthly(doc_df)
+        monthly.to_parquet(OUT)
+        cache_df[["path", "sha1", "pos", "neu", "neg", "n_chunks"]].drop_duplicates(
+            "sha1"
+        ).to_parquet(DOC_CACHE, index=False)
+        logging.info(
+            "Skipping FinBERT scoring (MACROTONES_SKIP_NLP=1). Cached docs: %d.",
+            doc_df.shape[0],
+        )
+        logging.info(
+            "Saved NLP monthly tone: %s -> %s",
+            monthly.shape,
+            OUT,
+        )
+        logging.info(
+            "Date span: %s → %s",
+            monthly.index.min().date(),
+            monthly.index.max().date(),
+        )
+        print(f"Saved NLP monthly tone: {monthly.shape} -> {OUT}")
+        return
+
     cache_by_hash = {row.sha1: row for row in cache_df.itertuples()}
 
     tokenizer = cast(

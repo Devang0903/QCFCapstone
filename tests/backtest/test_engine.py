@@ -133,9 +133,7 @@ def test_engine_main_turnover_and_cost(monkeypatch, tmp_path) -> None:
     bt = pd.read_parquet(f"{paths['processed']}/backtest.parquet")
     expected_turnover = [1.0, 0.6]
     np.testing.assert_allclose(bt["turnover"].values, expected_turnover)
-    slippage_expected = (
-        np.array(expected_turnover) * cfg["costs"]["fixed_bps"] * 1e-4
-    )
+    slippage_expected = np.array(expected_turnover) * cfg["costs"]["fixed_bps"] * 1e-4
     np.testing.assert_allclose(bt["slippage"].values, slippage_expected)
     expected_gross = [
         0.001 + (0.5 * 0.02 + 0.5 * -0.01),

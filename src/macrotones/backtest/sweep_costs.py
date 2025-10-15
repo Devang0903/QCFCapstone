@@ -146,7 +146,9 @@ def main() -> None:
             r = ff.loc[t, factors]
             rf = float(ff.loc[t, "RF"]) if "RF" in ff.columns else 0.0
 
-            w, _turnover, score = build_weights(mu, hist_slice, cfg_port, prev_w=prev_w)
+            w, _turnover, _score = build_weights(
+                mu, hist_slice, cfg_port, prev_w=prev_w
+            )
             w_series = pd.Series(w).reindex(factors).fillna(0.0)
 
             if not is_rebalance_date(t, rebalance_freq):

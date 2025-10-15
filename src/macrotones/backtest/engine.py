@@ -112,9 +112,7 @@ def normalize_costs(cfg_costs: dict[str, Any]) -> dict[str, Any]:
     if model == SlippageModel.VOL and costs.get("vol_k") is None:
         raise ValueError("vol_k must be provided when slippage model is 'vol'.")
     if model == SlippageModel.SPREAD and costs.get("spread_bps") is None:
-        raise ValueError(
-            "spread_bps must be provided when slippage model is 'spread'."
-        )
+        raise ValueError("spread_bps must be provided when slippage model is 'spread'.")
     return costs
 
 
