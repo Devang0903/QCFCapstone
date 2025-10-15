@@ -56,7 +56,7 @@ def summarize_regime(df: pd.DataFrame) -> dict[str, float | int]:
         "avg_excess_ret": float(avg_excess),
         "vol_excess": float(vol_excess),
         "avg_port_ret": float(df["port_ret"].mean()),
-        "n_obs": int(len(df)),
+        "n_obs": len(df),
         "avg_nlp_cov_docs": (
             float(df["nlp_cov_docs"].mean()) if "nlp_cov_docs" in df else np.nan
         ),
@@ -162,9 +162,9 @@ def main() -> None:
             coverage["token_limit_hits"] = grouped["token_limit_hit"].sum()
             coverage = coverage.reset_index(names="doc_month")
             coverage["doc_month"] = coverage["doc_month"].dt.to_timestamp("M")
-            coverage["token_hit_pct"] = (
-                coverage["token_limit_hits"] / coverage["docs"].replace(0, np.nan)
-            )
+            coverage["token_hit_pct"] = coverage["token_limit_hits"] / coverage[
+                "docs"
+            ].replace(0, np.nan)
             coverage.to_csv(coverage_path, index=False)
             logging.info("Saved regime coverage -> %s", coverage_path)
     else:

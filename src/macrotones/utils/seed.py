@@ -82,4 +82,4 @@ def set_global_seed(seed: int = DEFAULT_SEED) -> int:
     return seed
 
 
-__all__ = ["set_global_seed", "DEFAULT_SEED"]
+__all__ = ["DEFAULT_SEED", "set_global_seed"]

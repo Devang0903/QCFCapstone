@@ -17,9 +17,7 @@ def ridge_model(alpha: float = 3.0) -> Pipeline:
     )
 
 
-def fit_ridge(
-    Xtr: pd.DataFrame, ytr: pd.Series, alpha: float = 3.0
-) -> Pipeline:
+def fit_ridge(Xtr: pd.DataFrame, ytr: pd.Series, alpha: float = 3.0) -> Pipeline:
     model = ridge_model(alpha=alpha)
     model.fit(Xtr, ytr)
     return model

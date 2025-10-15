@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import warnings
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -53,7 +54,34 @@ def _run_training(
     coeff_history: dict[str, list[pd.Series]] = {target: [] for target in TARGETS}
     coeff_dates: dict[str, list[pd.Timestamp]] = {target: [] for target in TARGETS}
 
-    splits = expanding_splits(len(X), config.model.min_train_months, 1)
+    n_samples = len(X)
+    test_size = 1
+    if n_samples <= test_size:
+        msg = (
+            "Panel has insufficient observations "
+            f"({n_samples}) for train/test split."
+        )
+        raise ValueError(msg)
+
+    max_train_len = max(test_size, n_samples - test_size)
+    effective_min_train = min(config.model.min_train_months, max_train_len)
+
+    min_buffer_obs = 12
+    min_reasonable_train = max(test_size + 4, 5)
+    if n_samples - effective_min_train < min_buffer_obs:
+        candidate = max(min_reasonable_train, n_samples - min_buffer_obs)
+        effective_min_train = max(test_size, min(candidate, max_train_len))
+
+    if effective_min_train < config.model.min_train_months:
+        warnings.warn(
+            "Reducing `min_train_months` from "
+            f"{config.model.min_train_months} to {effective_min_train} "
+            "to accommodate short sample size.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+
+    splits = expanding_splits(n_samples, effective_min_train, test_size)
 
     for ttrain, ttest in splits:
         Xtr, Xte = X.iloc[ttrain], X.iloc[ttest]
@@ -84,7 +112,10 @@ def _run_training(
             if capture_coeffs:
                 coef_series = pd.Series(0.0, index=feature_columns, dtype=float)
                 ridge_coefs = ridge_model.named_steps["ridge"].coef_
-                coef_series.loc[non_all_nan_cols] = ridge_coefs
+                base_len = len(non_all_nan_cols)
+                # SimpleImputer with add_indicator=True appends indicator columns;
+                # truncate so we only map back to original feature names.
+                coef_series.loc[non_all_nan_cols] = ridge_coefs[:base_len]
                 coeff_history[ycol].append(coef_series)
                 coeff_dates[ycol].append(current_date)
 
@@ -132,9 +163,11 @@ def plot_ridge_coeffs(
         if df.empty:
             continue
         top_features = df.abs().mean().nlargest(top_n).index
-        rolling = df[top_features].rolling(
-            window=window, min_periods=max(1, window // 3)
-        ).mean()
+        rolling = (
+            df[top_features]
+            .rolling(window=window, min_periods=max(1, window // 3))
+            .mean()
+        )
         rolling.plot(ax=ax)
         ax.set_title(f"Ridge coefficients (rolling {window}m) - {target}")
         ax.set_ylabel("Coefficient")
@@ -167,7 +200,7 @@ def train_models(
 def main() -> None:
     config = load_config(CONFIG_PATH)
     set_global_seed(DEFAULT_SEED)
-    preds, coeff_frames = train_models(capture_coeffs=True, save_outputs=True)
+    _preds, coeff_frames = train_models(capture_coeffs=True, save_outputs=True)
     plot_ridge_coeffs(config, coeff_frames)
 
 
