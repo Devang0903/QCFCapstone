@@ -8,6 +8,7 @@ src/macrotone.egg-info/top_level.txt
 src/macrotones/__init__.py
 src/macrotones/cli.py
 src/macrotones/py.typed
+src/macrotones/quickstart.py
 src/macrotones/api/__init__.py
 src/macrotones/api/loader.py
 src/macrotones/backtest/diagnostics.py

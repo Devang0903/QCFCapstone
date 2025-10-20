@@ -9,6 +9,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from macrotones.api import loader
+from macrotones.backtest.engine import run_backtest, normalize_costs
 from macrotones.config.schema import ConfigModel
 
 st.set_page_config(page_title="MacroTone", layout="wide")
@@ -314,6 +315,138 @@ def overview_page(
         show_plotly(rs_fig)
 
 
+@st.cache_data(show_spinner=False)
+def _load_preds_and_ff(config_path: Path) -> tuple[pd.DataFrame, pd.DataFrame, list[str], ConfigModel]:
+    cfg = loader._load_config(config_path)
+    processed = Path(cfg.data.out_processed)
+    raw = Path(cfg.data.out_raw)
+    preds_path = processed / "preds.parquet"
+    ff_path = raw / "ff" / "ff_monthly.parquet"
+    if not preds_path.exists() or not ff_path.exists():
+        return pd.DataFrame(), pd.DataFrame(), [], cfg
+    preds = pd.read_parquet(preds_path)
+    ff = pd.read_parquet(ff_path)
+    ff.index = pd.to_datetime(ff.index)
+    preds = preds.reindex(ff.index).dropna()
+    factors = [
+        col
+        for col in ["Mkt_RF", "SMB", "HML", "UMD"]
+        if col in preds.columns and col in ff.columns
+    ]
+    return preds, ff, factors, cfg
+
+
+def interactive_page(config_path: Path) -> None:
+    st.subheader("Interactive Backtest (no files are written)")
+    preds, ff, factors, cfg = _load_preds_and_ff(config_path)
+    if preds.empty or ff.empty or not factors:
+        st.info(
+            "Predictions or raw FF data not found. Please run: PYTHONPATH=src uv run make report"
+        )
+        return
+
+    with st.form("interactive-controls"):
+        cols = st.columns(3)
+        with cols[0]:
+            allocator = st.selectbox("Allocator", ["softmax", "topk", "proportional"], index=0)
+            long_only = st.checkbox("Long only", value=True)
+            hold_cash_threshold = st.slider("Hold-cash threshold (τ)", 0.0, 0.20, 0.05, 0.01)
+            trade_eps = st.slider("Trade threshold (epsilon)", 0.0, 0.05, float(cfg.portfolio.trade_threshold), 0.005)
+        with cols[1]:
+            temperature = st.slider("Softmax temperature", 0.05, 2.0, 0.5, 0.05)
+            k_top = st.slider("Top-K (if topk)", 1, 3, 2)
+            smooth_lambda = st.slider("Weight smoothing λ", 0.0, 0.9, 0.5, 0.05)
+        with cols[2]:
+            risk_target_ann = st.slider("Risk target (ann)", 0.0, 0.25, 0.10, 0.01)
+            weight_cap = st.slider("Per-factor cap", 0.1, 1.0, 0.6, 0.05)
+            cost_bps = st.slider("Cost per month (bps)", 0, 50, int(cfg.costs.bps_per_turnover or 8), 1)
+
+        run = st.form_submit_button("Run backtest")
+
+    if not run:
+        st.caption("Adjust parameters and click Run backtest.")
+        return
+
+    # Build config dictionaries
+    cfg_port = cfg.portfolio.model_dump(by_alias=True)
+    cfg_port.update(
+        {
+            "allocator": allocator,
+            "long_only": bool(long_only),
+            "k_top": int(k_top),
+            "temperature": float(temperature),
+            "hold_cash_threshold": float(hold_cash_threshold),
+            "smooth_lambda": float(smooth_lambda),
+            "risk_target_ann": float(risk_target_ann),
+            "weight_cap": float(weight_cap),
+        }
+    )
+    cfg_costs = normalize_costs({"bps_per_turnover": float(cost_bps)})
+
+    rebalance_freq = cfg.project.rebalance
+    borrow_cap = cfg_port.get("borrow_cap")
+    floor_cash = cfg_port.get("floor_cash")
+    rf_col = cfg.project.rf_col
+
+    bt = run_backtest(
+        preds,
+        ff,
+        factors,
+        cfg_port,
+        cfg_costs,
+        rebalance_freq,
+        float(trade_eps),
+        borrow_cap,
+        floor_cash,
+        rf_col,
+    )
+
+    metrics = compute_metrics(bt, cfg)
+    cols = st.columns(5, gap="small")
+    for col, (title, val, pct) in zip(
+        cols,
+        [
+            ("Annual Return", metrics.get("Annual Return"), True),
+            ("Annual Volatility", metrics.get("Annual Volatility"), True),
+            ("Sharpe (Excess)", metrics.get("Sharpe (Excess)"), False),
+            ("Max Drawdown", metrics.get("Max Drawdown"), True),
+            ("Cumulative Return", metrics.get("Cumulative Return"), True),
+        ],
+        strict=False,
+    ):
+        with col:
+            kpi_card(title, format_number(val, pct))
+
+    net, rf = loader.get_return_series(bt, cfg)
+    cum = (1 + net).cumprod()
+    drawdown = cum / cum.cummax() - 1
+
+    eq_fig = go.Figure()
+    eq_fig.add_trace(go.Scatter(x=cum.index, y=cum.values, name="Strategy", line={"color": "#60a5fa", "width": 3}))
+    eq_fig.update_layout(title="Equity Curve (Interactive Run)")
+    apply_plot_theme(eq_fig)
+    show_plotly(eq_fig)
+
+    dd_fig = go.Figure()
+    dd_fig.add_trace(go.Scatter(x=drawdown.index, y=drawdown.values, fill="tozeroy", line={"color": "#f97316"}, name="Drawdown"))
+    dd_fig.update_layout(title="Drawdown (Interactive Run)")
+    apply_plot_theme(dd_fig)
+    show_plotly(dd_fig)
+
+    # Optional: show weights heatmap
+    weights = bt.filter(like="w_")
+    if not weights.empty:
+        heatmap = px.imshow(
+            weights.T,
+            aspect="auto",
+            color_continuous_scale="RdBu",
+            origin="lower",
+            labels={"x": "Date", "y": "Factor", "color": "Weight"},
+        )
+        heatmap.update_layout(title="Weights Heatmap (Interactive Run)")
+        apply_plot_theme(heatmap)
+        show_plotly(heatmap)
+
 def signals_page(bt: pd.DataFrame, turnover: pd.DataFrame) -> None:
     if bt.empty:
         st.info("Signals and weights unavailable - backtest file missing.")
@@ -491,7 +624,7 @@ def main() -> None:
     bt = data["backtest"]
     cfg = data["cfg"]
 
-    tabs = st.tabs(["Overview", "Signals & Weights", "Diagnostics", "NLP Regimes"])
+    tabs = st.tabs(["Overview", "Signals & Weights", "Diagnostics", "NLP Regimes", "Interactive"])
 
     with tabs[0]:
         overview_page(bt, cfg, data["images"], data["assets"], config_path)
@@ -509,6 +642,9 @@ def main() -> None:
 
     with tabs[3]:
         nlp_regimes_page(config_path, data["images"])
+
+    with tabs[4]:
+        interactive_page(config_path)
 
 
 if __name__ == "__main__":
