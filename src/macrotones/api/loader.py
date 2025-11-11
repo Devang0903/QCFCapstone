@@ -142,7 +142,7 @@ def load_market_series(
     backtest_path = base / "backtest.parquet"
     if backtest_path.exists():
         bt = pd.read_parquet(backtest_path)
-        for col in ["Mkt_RF", "market", "mkt_rf", "market_excess"]:
+        for col in ["benchmark_ret", "Mkt_RF", "market", "mkt_rf", "market_excess"]:
             if col in bt.columns:
                 return bt[col].reindex(index)
     cfg = _load_config(Path(config_path))

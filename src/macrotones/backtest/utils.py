@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 import numpy as np
 import pandas as pd
 
+from macrotones.backtest.config import BenchmarkName
 from macrotones.config.schema import SlippageModel
 
 
@@ -82,3 +83,78 @@ def compute_slippage(
         return turnover * spread_bps * 1e-4
 
     return 0.0
+
+
+def load_benchmark_series(
+    name: BenchmarkName,
+    ff: pd.DataFrame,
+    index: Sequence[pd.Timestamp] | pd.Index | None = None,
+) -> pd.Series:
+    if ff.empty:
+        target_index = (
+            pd.Index(index)
+            if index is not None
+            else pd.Index([], dtype="datetime64[ns]")
+        )
+        return pd.Series(0.0, index=target_index, dtype=float)
+
+    ff_aligned = ff.copy()
+    ff_aligned.index = pd.to_datetime(ff_aligned.index)
+    name = (name or "SPY").upper()
+
+    def _rf_series() -> pd.Series:
+        if "RF" not in ff_aligned.columns:
+            return pd.Series(0.0, index=ff_aligned.index, dtype=float)
+        return ff_aligned["RF"].astype(float).fillna(0.0) / 1200.0
+
+    rf_series = _rf_series()
+    factor_cols = [
+        col for col in ["Mkt_RF", "SMB", "HML", "UMD"] if col in ff_aligned.columns
+    ]
+    if not factor_cols:
+        base = pd.Series(0.0, index=ff_aligned.index, dtype=float)
+    else:
+        base = ff_aligned[factor_cols].astype(float).fillna(0.0)
+
+    if name == "SPY":
+        benchmark = ff_aligned.get(
+            "Mkt_RF",
+            pd.Series(0.0, index=ff_aligned.index, dtype=float),
+        ).fillna(0.0)
+    elif name == "EQUAL_FF":
+        if factor_cols:
+            benchmark = base.mean(axis=1)
+        else:
+            benchmark = pd.Series(0.0, index=ff_aligned.index, dtype=float)
+    elif name == "RISK_PARITY":
+        if factor_cols:
+            vol = base.std(ddof=0)
+            inv_vol = 1.0 / vol.replace(0.0, np.nan)
+            inv_vol = inv_vol.replace([np.inf, -np.inf], np.nan).fillna(0.0)
+            if inv_vol.sum() == 0:
+                weights = np.full(len(factor_cols), 1.0 / len(factor_cols))
+            else:
+                weights = inv_vol / inv_vol.sum()
+            benchmark = (base * weights.values).sum(axis=1)
+        else:
+            benchmark = pd.Series(0.0, index=ff_aligned.index, dtype=float)
+    else:
+        benchmark = ff_aligned.get(
+            "Mkt_RF",
+            pd.Series(0.0, index=ff_aligned.index, dtype=float),
+        ).fillna(0.0)
+
+    series = (benchmark + rf_series).astype(float).fillna(0.0)
+    if index is not None:
+        target_index = pd.Index(index)
+        series = series.reindex(target_index).ffill().fillna(0.0)
+    return series
+
+
+__all__ = [
+    "apply_trade_threshold",
+    "compute_slippage",
+    "enforce_leverage_constraints",
+    "is_rebalance_date",
+    "load_benchmark_series",
+]

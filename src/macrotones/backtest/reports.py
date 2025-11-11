@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import textwrap
+from datetime import datetime
 from numbers import Real
 from pathlib import Path
 
@@ -11,6 +12,12 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from macrotones import __release_date__, __version__
+from macrotones.backtest.metrics import (
+    annualize_monthly,
+    max_drawdown,
+    sharpe_excess,
+)
 from macrotones.config.schema import ConfigModel, load_config
 from macrotones.utils.seed import DEFAULT_SEED, set_global_seed
 
@@ -36,7 +43,7 @@ def get_market_series(bt_index: pd.Index) -> pd.Series:
     bt_path = PRO / "backtest.parquet"
     if bt_path.exists():
         bt = pd.read_parquet(bt_path)
-        for col in ["Mkt_RF", "market", "mkt_rf", "market_excess"]:
+        for col in ["benchmark_ret", "Mkt_RF", "market", "mkt_rf", "market_excess"]:
             if col in bt.columns:
                 return bt[col].reindex(bt_index)
     ff = pd.read_parquet(Path(CFG.data.out_raw) / "ff" / "ff_monthly.parquet")
@@ -47,21 +54,13 @@ def get_market_series(bt_index: pd.Index) -> pd.Series:
 def compute_metrics(bt: pd.DataFrame) -> pd.Series:
     net = _pick_series(bt, ["net_ret", "port_ret", "strategy"], default=0.0)
     rf = _pick_series(bt, ["rf", CFG.project.rf_col], default=0.0)
-    cum = (1 + net).cumprod()
-    drawdown = cum / cum.cummax() - 1
-    ann_ret = (1 + net).prod() ** (12 / len(net)) - 1 if len(net) else float("nan")
-    ann_vol = net.std(ddof=0) * (12**0.5)
-    excess = net - rf
-    sharpe = (
-        (excess.mean() / excess.std(ddof=0)) * (12**0.5)
-        if excess.std(ddof=0) not in (0, float("nan"))
-        else float("nan")
-    )
+    ann_ret, ann_vol = annualize_monthly(net)
+    sharpe = sharpe_excess(net - rf)
     metrics = {
         "Annual Return": ann_ret,
         "Annual Volatility": ann_vol,
         "Sharpe (excess)": sharpe,
-        "Max Drawdown": drawdown.min(),
+        "Max Drawdown": max_drawdown(net),
         "Average Turnover": bt["turnover"].mean() if "turnover" in bt else float("nan"),
     }
     return pd.Series(metrics)
@@ -78,6 +77,23 @@ def _rolling_sharpe_excess(
     roll_std = r.rolling(window, min_periods=min_window).std(ddof=0)
     sharpe = (roll_mean / roll_std) * np.sqrt(12)
     return sharpe.replace([np.inf, -np.inf], np.nan)
+
+
+def _data_qa_summary(panel: pd.DataFrame) -> pd.DataFrame:
+    if panel.empty:
+        return pd.DataFrame()
+    stats = panel.isna().mean().to_frame("Missing%")
+    stats["Missing%"] = stats["Missing%"].mul(100)
+    stats["Last Refresh"] = pd.to_datetime(panel.index.max())
+    today = pd.Timestamp.today().normalize()
+    stats["Vintage Lag (days)"] = (today - stats["Last Refresh"]).dt.days
+    rolling_std = panel.std(ddof=0).replace(0.0, pd.NA)
+    outliers = (panel - panel.mean()).abs() > (3 * rolling_std.fillna(0))
+    stats["Outlier%"] = outliers.sum() / len(panel) * 100
+    stats["QA Signal"] = stats["Missing%"].apply(
+        lambda pct: "🟢" if pct == 0 else ("🟡" if pct <= 10 else "🔴")
+    )
+    return stats.round({"Missing%": 2, "Outlier%": 2})
 
 
 def draw_tearsheet(
@@ -233,6 +249,14 @@ def build_report(
                 f'<div><h3>{title}</h3><img src="{encoded}" alt="{title}"></div>'
             )
 
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    footer = (
+        "<footer style='margin-top:30px;font-size:0.85rem;'>"
+        f"MacroTone v{__version__} • Released {__release_date__} "
+        f"• Generated {timestamp}"
+        "</footer>"
+    )
+
     html = f"""
     <html>
     <head>
@@ -249,6 +273,7 @@ def build_report(
     </div>
     <h3>Configuration</h3>
     <pre>{config_dump}</pre>
+    {footer}
     </body>
     </html>
     """
@@ -320,6 +345,12 @@ def main() -> None:
         "Regime Summary": regime_summary,
         "Regime Coverage": regime_coverage,
     }
+    panel_path = PRO / "panel.parquet"
+    if panel_path.exists():
+        panel = pd.read_parquet(panel_path)
+        qa_summary = _data_qa_summary(panel)
+        if not qa_summary.empty:
+            tables["Data QA Summary"] = qa_summary
 
     additional_images = {
         "Ridge Coefficients": PRO / "ridge_coeffs.png",

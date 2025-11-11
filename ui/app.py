@@ -1,5 +1,8 @@
-from __future__ import annotations
-
+import base64
+import json
+import sys
+from functools import lru_cache
+from io import StringIO
 from pathlib import Path
 
 import numpy as np
@@ -7,107 +10,88 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+from macrotones import __release_date__, __version__
 
-from macrotones.api import loader
-from macrotones.config.schema import ConfigModel
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
-st.set_page_config(page_title="MacroTone", layout="wide")
+from macrotones.api import loader  # noqa: E402
+from macrotones.backtest.config import BacktestConfig  # noqa: E402
+from macrotones.backtest.report_summary import (  # noqa: E402
+    report_summary as build_report_summary,
+)
+from macrotones.config.schema import ConfigModel  # noqa: E402
+from macrotones.data.macro_loader import get_macro_features  # noqa: E402
+from macrotones.data.nlp_sentiment import get_nlp_regime  # noqa: E402
+from macrotones.datahub import (  # noqa: E402
+    cache_regime_correlation,
+    load_regime_correlation,
+)
+from macrotones.utils.regime import inverse_variance, smooth_lambda  # noqa: E402
+from ui.components import kpi_card, section_divider, show_plotly  # noqa: E402
+from ui.components_regime import regime_commentary  # noqa: E402
+from ui.tabs import dataqa as dataqa_tab  # noqa: E402
+from ui.tabs import diagnostics as diagnostics_tab  # noqa: E402
+from ui.tabs import simulator as simulator_tab  # noqa: E402
+from ui.theming import NAVY_DARK, configure_plotly, inject_global_styles  # noqa: E402
+
+inject_global_styles()
+
+MACRO_FEATURE_CANDIDATES = ["CPI", "UNRATE", "DGS10", "DGS1", "TERM_SPREAD"]
+MONTH_ORDER = [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+]
+REPORT_PATH = Path("data/processed/report.html")
 
 
-# --- Dark theme hardening & typography ---
-def _dark_css():
-    import streamlit as st
+@lru_cache(maxsize=1)
+def _cached_report_bytes() -> bytes | None:
+    if REPORT_PATH.exists():
+        return REPORT_PATH.read_bytes()
+    return None
 
-    st.markdown(
-        """
-        <style>
-          :root {
-            --mt-bg: #0b1220;
-            --mt-panel: #0f172a;
-            --mt-text: #e5e7eb;
-            --mt-muted: #94a3b8;
-            --mt-accent: #60a5fa;
-          }
-          html, body, [data-testid="stAppViewContainer"] {
-            color: var(--mt-text) !important;
-            background: var(--mt-bg) !important;
-          }
-          [data-testid="stSidebar"] {
-            background: var(--mt-panel) !important;
-          }
-          /* make headings readable & consistent */
-          h1, h2, h3, h4, h5, h6,
-          .stMarkdown, .stText, .stCaption {
-            color: var(--mt-text) !important;
-          }
-          /* metrics look like polished cards */
-          .mt-kpi {
-            background: var(--mt-panel);
-            border: 1px solid rgba(148,163,184,.2);
-            border-radius: 14px;
-            padding: 14px 16px;
-          }
-          .mt-kpi-title {
-            font-size: .85rem;
-            color: var(--mt-muted);
-            margin-bottom: 6px;
-          }
-          .mt-kpi-value {
-            font-size: 1.9rem;
-            font-weight: 700;
-            letter-spacing: .2px;
-          }
-          /* images/plots on dark */
-          .js-plotly-plot,
-          .vega-embed,
-          svg text {
-            fill: var(--mt-text) !important;
-            color: var(--mt-text) !important;
-          }
-        </style>
-        """,
-        unsafe_allow_html=True,
+
+def render_report_download(
+    label: str = "Download HTML Report",
+    key: str | None = None,
+) -> None:
+    report_bytes = _cached_report_bytes()
+    if not report_bytes:
+        st.caption("HTML report not found. Run `make report` to generate artifacts.")
+        return
+    st.download_button(
+        label,
+        data=report_bytes,
+        file_name=f"macrotones_report_{pd.Timestamp.today():%Y%m%d}.html",
+        mime="text/html",
+        key=key,
     )
 
 
-_dark_css()
-
-TEXT_COLOR = "#e5e7eb"
-GRID_COLOR = "#1f2937"
-PLOTLY_CONFIG = {
-    "displaylogo": False,
-    "modeBarButtonsToRemove": ["select2d", "lasso2d"],
-    "responsive": True,
-    "scrollZoom": False,
-}
-PLOTLY_LAYOUT_DARK = {
-    "font": {"color": TEXT_COLOR},
-    "paper_bgcolor": "rgba(0,0,0,0)",
-    "plot_bgcolor": "rgba(0,0,0,0)",
-}
-
-
-def show_plotly(fig: go.Figure) -> None:
-    fig.update_layout(**PLOTLY_LAYOUT_DARK)
-    st.plotly_chart(fig, config=PLOTLY_CONFIG)
-
-
-def apply_plot_theme(fig: go.Figure, margin: dict | None = None) -> go.Figure:
-    fig.update_layout(
-        template="plotly_white",
-        font={"color": TEXT_COLOR, "family": "'Inter', sans-serif"},
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0)",
-        margin=margin or {"l": 10, "r": 20, "t": 60, "b": 10},
-        legend={
-            "bgcolor": "rgba(15,18,32,0.8)",
-            "bordercolor": GRID_COLOR,
-            "font": {"color": TEXT_COLOR},
-        },
+def render_png_download(fig: go.Figure, filename: str, label: str = "📸 Export PNG") -> None:
+    try:
+        png_bytes = fig.to_image(format="png")
+    except Exception as exc:  # pragma: no cover - depends on kaleido
+        st.warning("PNG export requires the `kaleido` package.")
+        return
+    st.download_button(
+        label,
+        data=png_bytes,
+        file_name=filename,
+        mime="image/png",
     )
-    fig.update_xaxes(color=TEXT_COLOR, gridcolor=GRID_COLOR, zeroline=False)
-    fig.update_yaxes(color=TEXT_COLOR, gridcolor=GRID_COLOR, zeroline=False)
-    return fig
 
 
 def _config_picker() -> Path:
@@ -126,7 +110,90 @@ def _config_picker() -> Path:
     return configs[selected]
 
 
-def _load_all(config_path: Path) -> dict[str, pd.DataFrame | Path | dict]:
+def _sidebar_controls(cfg: ConfigModel | None = None) -> dict[str, object]:
+    with st.sidebar:
+        fast_mode = st.toggle("Fast mode (skip FinBERT history)", value=False)
+        st.markdown("[🧪 Data QA Tab](#data-qa)", unsafe_allow_html=True)
+        theme = st.radio("Theme", ["Dark", "Light"], index=0, horizontal=True)
+        configure_plotly(theme)
+        with st.expander("Configuration", expanded=True):
+            if st.button("Clear Simulator Cache"):
+                import shutil
+
+                shutil.rmtree(".cache", ignore_errors=True)
+                st.toast("Cache cleared.")
+            sharpe_default = 1.0
+            lambda_cfg = getattr(cfg.portfolio, "smooth_lambda", None) if cfg else None
+            lambda_default = float(lambda_cfg) if lambda_cfg is not None else 0.5
+            alpha_cfg = getattr(cfg.model, "ridge_alpha", None) if cfg else None
+            alpha_default = float(alpha_cfg) if alpha_cfg is not None else 1.0
+            sharpe_target = st.slider("Sharpe Target", 0.0, 3.0, sharpe_default, 0.1)
+            st.help("Sets the horizontal reference line on rolling Sharpe charts.")
+            lambda_prior = st.slider("λ Blend", 0.0, 1.0, lambda_default, 0.05)
+            st.help("Controls the illustrative LLM blend shown alongside λ history.")
+            alpha_override = st.slider("α (Ridge)", 0.1, 5.0, alpha_default, 0.1)
+            st.help("Highlights the ridge α selection on the hyperparameter sweep.")
+            cost_bps = float(cfg.portfolio.cost_bps) if cfg else 10.0
+            benchmark = cfg.project.benchmark if cfg else "SPY"
+            state = {"cost_bps": cost_bps, "benchmark": benchmark, "theme": theme}
+            encoded = base64.b64encode(json.dumps(state).encode("utf-8")).decode("utf-8")
+            st.text_input("Permalink", f"?s={encoded}")
+        with st.expander("How to Use", expanded=False):
+            st.markdown(
+                "Run `make quickstart` to regenerate features and reports.\n\n"
+                "Explore tabs for diagnostics, use the **Simulator** to test macro/NLP "
+                "counterfactuals, and download the HTML report for reproducibility."
+            )
+        st.caption(f"MacroTone v{__version__} • {__release_date__}")
+    if fast_mode:
+        st.sidebar.info(
+            "Fast mode trims NLP history and assumes cached FinBERT scores."
+        )
+    return {
+        "fast_mode": fast_mode,
+        "theme": theme,
+        "sharpe_target": sharpe_target,
+        "lambda_prior": lambda_prior,
+        "alpha_override": alpha_override,
+        "cost_bps": cost_bps,
+        "benchmark": benchmark,
+    }
+
+with st.sidebar:
+    st.caption(f"MacroTone v{__version__} • {__release_date__}")
+
+
+def load_llm_policy_log(config_path: Path) -> pd.DataFrame:
+    path = loader.processed_path(config_path) / "llm_policy_log.csv"
+    if not path.exists():
+        return pd.DataFrame()
+    df = pd.read_csv(path)
+    if "date" in df.columns:
+        df["date"] = pd.to_datetime(df["date"])
+    return df.sort_values("date")
+
+
+def load_macro_panel(config_path: Path) -> pd.DataFrame:
+    path = loader.processed_path(config_path) / "panel.parquet"
+    if not path.exists():
+        return pd.DataFrame()
+    df = pd.read_parquet(path)
+    df.index = pd.to_datetime(df.index)
+    return df.sort_index()
+
+
+def load_nlp_scores() -> pd.DataFrame:
+    path = Path("data/interim/nlp_regime_scores.parquet")
+    if not path.exists():
+        return pd.DataFrame()
+    df = pd.read_parquet(path)
+    if "doc_month" in df.columns:
+        df = df.rename_axis("doc_month").reset_index().set_index("doc_month")
+    df.index = pd.to_datetime(df.index)
+    return df.sort_index()
+
+
+def _load_all(config_path: Path) -> dict[str, pd.DataFrame | Path | dict | ConfigModel]:
     cfg = loader._load_config(config_path)
     backtest = loader.load_backtest(config_path)
     ic_summary = loader.load_ic_summary(config_path)
@@ -134,10 +201,11 @@ def _load_all(config_path: Path) -> dict[str, pd.DataFrame | Path | dict]:
     ablation = loader.load_ablation(config_path)
     sweep = loader.load_sweep(config_path)
     turnover = loader.load_turnover(config_path)
-    regime_summary = loader.load_regime_summary(config_path)
     regime_coverage = loader.load_regime_coverage(config_path)
     images = loader.get_report_images(config_path)
-    assets = loader.get_report_assets(config_path)
+    llm_log = load_llm_policy_log(config_path)
+    macro_panel = load_macro_panel(config_path)
+    nlp_scores = load_nlp_scores()
     return {
         "cfg": cfg,
         "backtest": backtest,
@@ -146,52 +214,50 @@ def _load_all(config_path: Path) -> dict[str, pd.DataFrame | Path | dict]:
         "ablation": ablation,
         "sweep": sweep,
         "turnover": turnover,
-        "regime_summary": regime_summary,
         "regime_coverage": regime_coverage,
         "images": images,
-        "assets": assets,
+        "llm_log": llm_log,
+        "macro_panel": macro_panel,
+        "nlp_scores": nlp_scores,
     }
+
+
+def _latest_macro_snapshot(bt: pd.DataFrame) -> dict[str, float] | None:
+    if bt.empty:
+        return None
+    date = pd.Timestamp(bt.index[-1])
+    try:
+        return get_macro_features(date)
+    except Exception:
+        return None
+
+
+def _latest_nlp_snapshot(bt: pd.DataFrame) -> dict[str, float] | None:
+    if bt.empty:
+        return None
+    date = pd.Timestamp(bt.index[-1])
+    try:
+        return get_nlp_regime(date)
+    except Exception:
+        return None
+
+
+def _latest_llm_weights(
+    llm_log: pd.DataFrame,
+    prefix: str = "w_llm_",
+) -> dict[str, float] | None:
+    if llm_log.empty:
+        return None
+    latest = llm_log.iloc[-1]
+    cols = [col for col in latest.index if col.startswith(prefix)]
+    if not cols:
+        return None
+    return {col.replace(prefix, ""): float(latest[col]) for col in cols}
 
 
 @st.cache_data(show_spinner=False)
 def get_data(config_path: str) -> dict:
     return _load_all(Path(config_path))
-
-
-def format_number(value: float, pct: bool = False) -> str:
-    if pd.isna(value):
-        return "-"
-    return f"{value:.1%}" if pct else f"{value:,.2f}"
-
-
-def kpi_card(title: str, value: str) -> None:
-    import streamlit as st
-
-    st.markdown(
-        f"""
-        <div class="mt-kpi">
-          <div class="mt-kpi-title">{title}</div>
-          <div class="mt-kpi-value">{value}</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
-# --- TEARSHEET RENDERING ------------------------------------------------------
-def render_tearsheet_large(
-    img_path: Path, html_path: Path | None = None
-) -> None:
-    st.markdown("### Tearsheet")
-    container = st.container()
-    with container:
-        st.image(str(img_path), caption=None, width="stretch", output_format="PNG")
-        cols = st.columns([1, 1, 1])
-        with cols[0]:
-            st.caption("High-level performance overview")
-        if html_path and html_path.exists():
-            with cols[2]:
-                st.link_button("Open full HTML report ↗︎", str(html_path))
 
 
 def compute_metrics(bt: pd.DataFrame, cfg: ConfigModel) -> dict[str, float]:
@@ -201,11 +267,11 @@ def compute_metrics(bt: pd.DataFrame, cfg: ConfigModel) -> dict[str, float]:
     cum = (1 + net).cumprod()
     drawdown = cum / cum.cummax() - 1
     ann_ret = (1 + net).prod() ** (12 / len(net)) - 1 if len(net) else float("nan")
-    ann_vol = net.std(ddof=0) * (12**0.5)
+    ann_vol = net.std(ddof=0) * np.sqrt(12)
     excess = net - rf
     sharpe = float("nan")
-    if excess.std(ddof=0) not in (0, float("nan")):
-        sharpe = (excess.mean() / excess.std(ddof=0)) * (12**0.5)
+    if excess.std(ddof=0) not in (0, float("nan")) and excess.std(ddof=0) != 0:
+        sharpe = (excess.mean() / excess.std(ddof=0)) * np.sqrt(12)
     return {
         "Annual Return": ann_ret,
         "Annual Volatility": ann_vol,
@@ -213,6 +279,15 @@ def compute_metrics(bt: pd.DataFrame, cfg: ConfigModel) -> dict[str, float]:
         "Max Drawdown": drawdown.min(),
         "Cumulative Return": cum.iloc[-1] - 1,
     }
+
+
+def _fmt_value(value: float | None, pct: bool = False, digits: int = 2) -> str:
+    invalid = isinstance(value, float) and (np.isnan(value) or np.isinf(value))
+    if value is None or invalid:
+        return "n/a"
+    if pct:
+        return f"{value:.1%}"
+    return f"{value:.{digits}f}"
 
 
 def rolling_sharpe_excess(
@@ -230,13 +305,13 @@ def rolling_sharpe_excess(
 def overview_page(
     bt: pd.DataFrame,
     cfg: ConfigModel,
-    images: dict[str, Path | None],
-    assets: dict[str, Path | None],
     config_path: Path,
+    settings: dict[str, object],
 ) -> None:
     if bt.empty:
         st.warning("Backtest results are not available for this configuration.")
         return
+    bt_cfg = BacktestConfig.from_model(cfg)
     metrics = compute_metrics(bt, cfg)
     net, rf = loader.get_return_series(bt, cfg)
     cum = (1 + net).cumprod()
@@ -244,18 +319,35 @@ def overview_page(
     roll_sharpe = rolling_sharpe_excess(net - rf)
     market_curve = loader.load_market_series(cum.index, config_path)
     market_equity = (1 + market_curve.fillna(0.0)).cumprod()
+    alpha = float(cum.iloc[-1] - market_equity.reindex(cum.index).iloc[-1])
+    turnover = bt.get("turnover")
+    avg_turnover = float(turnover.mean()) if turnover is not None else float("nan")
+    sharpe_text = _fmt_value(metrics.get("Sharpe (Excess)"))
+    ann_ret_text = _fmt_value(metrics.get("Annual Return"), pct=True)
+    ann_vol_text = _fmt_value(metrics.get("Annual Volatility"), pct=True)
+    max_dd_text = _fmt_value(metrics.get("Max Drawdown"), pct=True)
 
-    cols = st.columns(5, gap="small")
-    kpis = [
-        ("Annual Return", metrics.get("Annual Return"), True),
-        ("Annual Volatility", metrics.get("Annual Volatility"), True),
-        ("Sharpe (Excess)", metrics.get("Sharpe (Excess)"), False),
-        ("Max Drawdown", metrics.get("Max Drawdown"), True),
-        ("Cumulative Return", metrics.get("Cumulative Return"), True),
+    summary_text = build_report_summary(cfg, bt_cfg, bt.index)
+    st.caption(summary_text.header)
+    st.markdown(
+        f"**Performance Summary** ({summary_text.subtitle})\n\n"
+        f"Sharpe {sharpe_text} with annual return {ann_ret_text}, "
+        f"vol {ann_vol_text}, and drawdown {max_dd_text}. "
+        f"Strategy outperformed market by {_fmt_value(alpha, pct=True)} "
+        f"with turnover ≈ {_fmt_value(avg_turnover)}."
+    )
+
+    kpi_defs = [
+        ("Annual Return", metrics.get("Annual Return"), "%"),
+        ("Annual Volatility", metrics.get("Annual Volatility"), "%"),
+        ("Sharpe", metrics.get("Sharpe (Excess)"), ""),
+        ("Max Drawdown", metrics.get("Max Drawdown"), "%"),
+        ("Cumulative Return", metrics.get("Cumulative Return"), "%"),
     ]
-    for col, (title, val, pct) in zip(cols, kpis, strict=False):
+    cols = st.columns(len(kpi_defs), gap="large")
+    for col, (label, value, suffix) in zip(cols, kpi_defs, strict=False):
         with col:
-            kpi_card(title, format_number(val, pct))
+            kpi_card(label, value, suffix=suffix)
 
     eq_fig = go.Figure()
     eq_fig.add_trace(
@@ -263,7 +355,7 @@ def overview_page(
             x=cum.index,
             y=cum.values,
             name="Strategy",
-            line={"color": "#60a5fa", "width": 3},
+            line={"color": NAVY_DARK["accent"], "width": 3},
         )
     )
     eq_fig.add_trace(
@@ -275,17 +367,11 @@ def overview_page(
         )
     )
     eq_fig.update_layout(title="Equity Curve")
-    apply_plot_theme(eq_fig)
     show_plotly(eq_fig)
+    render_png_download(eq_fig, "macrotones_equity.png")
 
-    tearsheet_png = assets.get("tearsheet")
-    report_html = assets.get("report_html")
-
-    if tearsheet_png:
-        render_tearsheet_large(tearsheet_png, report_html)
-
-    col_left2, col_right2 = st.columns(2)
-    with col_left2:
+    col_left, col_right = st.columns(2, gap="large")
+    with col_left:
         dd_fig = go.Figure()
         dd_fig.add_trace(
             go.Scatter(
@@ -297,27 +383,41 @@ def overview_page(
             )
         )
         dd_fig.update_layout(title="Drawdown")
-        apply_plot_theme(dd_fig)
         show_plotly(dd_fig)
 
-    with col_right2:
+    sharpe_target = float(settings.get("sharpe_target", 0.0))
+    with col_right:
         rs_fig = go.Figure()
         rs_fig.add_trace(
             go.Scatter(
                 x=roll_sharpe.index,
                 y=roll_sharpe.values,
                 line={"color": "#34d399"},
+                name="Rolling Sharpe",
             )
         )
-        rs_fig.update_layout(title="Rolling Sharpe (min window 3, target 12)")
-        apply_plot_theme(rs_fig)
+        if sharpe_target > 0:
+            rs_fig.add_hline(
+                y=sharpe_target,
+                line_color="#facc15",
+                line_dash="dash",
+                annotation_text=f"Target {sharpe_target:.1f}",
+                annotation_position="top left",
+            )
+        rs_fig.update_layout(title="Rolling Sharpe (12M, min 3M)")
         show_plotly(rs_fig)
+
+    render_report_download(key="report_overview")
 
 
 def signals_page(bt: pd.DataFrame, turnover: pd.DataFrame) -> None:
     if bt.empty:
         st.info("Signals and weights unavailable - backtest file missing.")
         return
+    st.markdown(
+        "**Signals Overview** - Compare factor weights vs. scores to see how the "
+        "allocator tilts exposures and how turnover evolves through time."
+    )
     weights = bt.filter(like="w_")
     scores = bt.filter(like="s_")
 
@@ -334,9 +434,8 @@ def signals_page(bt: pd.DataFrame, turnover: pd.DataFrame) -> None:
             y="Weight",
             color="Factor",
             color_discrete_sequence=px.colors.qualitative.Antique,
+            title="Portfolio Weights",
         )
-        fig.update_layout(title="Portfolio Weights")
-        apply_plot_theme(fig)
         fig.update_layout(
             legend={
                 "orientation": "h",
@@ -353,33 +452,23 @@ def signals_page(bt: pd.DataFrame, turnover: pd.DataFrame) -> None:
             aspect="auto",
             color_continuous_scale="RdBu",
             origin="lower",
-            labels={"x": "Date", "y": "Factor", "color": "Weight"},
+            title="Weight Heatmap",
         )
-        heatmap.update_layout(title="Weights Heatmap")
-        apply_plot_theme(heatmap)
+        heatmap.update_yaxes(title="")
         show_plotly(heatmap)
     else:
-        st.info("Weight columns not available (expected columns prefixed with w_).")
+        st.info("Weight columns not available (expected prefix w_).")
 
     if not scores.empty:
-        scores_reset = scores.reset_index()
-        date_col = scores_reset.columns[0]
-        scores_long = scores_reset.rename(columns={date_col: "Date"}).melt(
-            "Date", var_name="Factor", value_name="Score"
+        score_fig = px.line(
+            scores,
+            x=scores.index,
+            y=scores.columns,
+            title="Signal Scores",
         )
-        scores_long["Date"] = pd.to_datetime(scores_long["Date"])
-        fig = px.line(
-            scores_long,
-            x="Date",
-            y="Score",
-            color="Factor",
-            color_discrete_sequence=px.colors.qualitative.Pastel,
-        )
-        fig.update_layout(title="Signal Scores")
-        apply_plot_theme(fig)
-        show_plotly(fig)
+        show_plotly(score_fig)
     else:
-        st.info("Signal columns not available (expected columns prefixed with s_).")
+        st.info("Signal columns not available (expected prefix s_).")
 
     if not turnover.empty:
         turn_df = turnover.copy()
@@ -391,124 +480,481 @@ def signals_page(bt: pd.DataFrame, turnover: pd.DataFrame) -> None:
             title="Rolling Turnover",
             color_discrete_sequence=["#f472b6"],
         )
-        apply_plot_theme(fig)
         fig.update_layout(xaxis_title="Date", yaxis_title="Turnover")
         show_plotly(fig)
     else:
         st.info("Rolling turnover parquet not found.")
 
+    render_report_download(key="report_signals")
 
-def diagnostics_page(
-    ic_summary: pd.DataFrame,
-    ic_rolling: pd.DataFrame,
-    ablation: pd.DataFrame,
-    sweep: pd.DataFrame,
-) -> None:
-    cols = st.columns(2)
-    if not ic_summary.empty:
-        cols[0].subheader("Information Coefficients")
-        cols[0].dataframe(ic_summary)
-    else:
-        cols[0].info("IC summary not available.")
 
-    if not ic_rolling.empty:
-        ic_rolling.index = pd.to_datetime(ic_rolling.index)
-        fig = px.line(
-            ic_rolling,
-            x=ic_rolling.index,
-            y=ic_rolling.columns,
-            title="Rolling IC (36M)",
+def _macro_heatmap_animation(macro_panel: pd.DataFrame) -> go.Figure | None:
+    if macro_panel.empty:
+        return None
+    macro_cols = [col for col in MACRO_FEATURE_CANDIDATES if col in macro_panel.columns]
+    if not macro_cols:
+        return None
+    recent = macro_panel[macro_cols].dropna().tail(120)
+    if recent.empty:
+        return None
+    df = recent.reset_index().rename(columns={"index": "date"})
+    df["year"] = df["date"].dt.year.astype(str)
+    df["month"] = pd.Categorical(
+        df["date"].dt.strftime("%b"),
+        categories=MONTH_ORDER,
+        ordered=True,
+    )
+    long_df = df.melt(
+        id_vars=["year", "month"],
+        value_vars=macro_cols,
+        var_name="indicator",
+        value_name="value",
+    )
+    fig = px.density_heatmap(
+        long_df,
+        x="month",
+        y="indicator",
+        z="value",
+        animation_frame="year",
+        color_continuous_scale="RdBu_r",
+        title="Macro Heatmap (animated by year)",
+    )
+    fig.update_yaxes(categoryorder="array", categoryarray=macro_cols)
+    return fig
+
+
+def _lambda_histogram(
+    llm_log: pd.DataFrame,
+    target: float | None = None,
+) -> go.Figure | None:
+    if llm_log.empty or "lambda" not in llm_log.columns:
+        return None
+    fig = px.histogram(
+        llm_log,
+        x="lambda",
+        nbins=20,
+        color_discrete_sequence=["#f472b6"],
+        title="λ Blend Distribution",
+    )
+    if target is not None:
+        fig.add_vline(
+            x=target,
+            line_color="#facc15",
+            line_dash="dash",
+            annotation_text=f"λ={target:.2f}",
+            annotation_position="top left",
         )
-        apply_plot_theme(fig)
-        show_plotly(fig)
-    else:
-        cols[1].info("Rolling IC file not found.")
+    return fig
+
+
+def _macro_nlp_correlation(
+    macro_panel: pd.DataFrame,
+    llm_log: pd.DataFrame,
+) -> go.Figure | None:
+    if macro_panel.empty or llm_log.empty or "nlp_regime" not in llm_log.columns:
+        return None
+    macro_cols = [col for col in MACRO_FEATURE_CANDIDATES if col in macro_panel.columns]
+    if not macro_cols:
+        return None
+    merged = macro_panel[macro_cols].join(
+        llm_log.set_index("date")[["nlp_regime"]],
+        how="inner",
+    )
+    if merged.shape[0] < 12:
+        return None
+    corr = merged.corr()
+    fig = px.imshow(
+        corr,
+        text_auto=".2f",
+        aspect="auto",
+        color_continuous_scale="RdBu_r",
+        title="Macro ↔ NLP Regime Correlation",
+    )
+    return fig
+
+
+def macro_nlp_page(
+    _config_path: Path,
+    macro_panel: pd.DataFrame,
+    llm_log: pd.DataFrame,
+    nlp_scores: pd.DataFrame,
+    fast_mode: bool = False,
+    lambda_target: float | None = None,
+) -> None:
+    st.markdown(
+        "**Macro & NLP Narrative** - Track regime shifts by blending macro PCA, "
+        "FinBERT tone, and LLM policy signals."
+    )
+    if fast_mode and not nlp_scores.empty:
+        nlp_scores = nlp_scores.tail(24)
+        st.warning("Fast mode trims NLP history to the most recent 24 months.")
+
+    macro_col, nlp_col = st.columns(2, gap="large")
+
+    with macro_col:
+        section_divider("Macro Regimes")
+        heatmap = _macro_heatmap_animation(macro_panel)
+        if heatmap is not None:
+            show_plotly(heatmap)
+        else:
+            st.info("Macro heatmap unavailable (missing panel.parquet data).")
+
+        if not llm_log.empty and "mri" in llm_log.columns:
+            mri_fig = go.Figure()
+            mri_fig.add_trace(
+                go.Scatter(
+                    x=llm_log["date"],
+                    y=llm_log["mri"],
+                    line={"color": "#c084fc"},
+                    name="MRI",
+                )
+            )
+            mri_fig.update_layout(title="Macro Regime Index")
+            show_plotly(mri_fig)
+        else:
+            st.info("MRI timeline unavailable - missing LLM policy log.")
+
+    with nlp_col:
+        section_divider("NLP Signals")
+        sentiment_fig = go.Figure()
+        if not nlp_scores.empty:
+            target_cols = []
+            if "pos_mean_filled" in nlp_scores:
+                target_cols.extend(["pos_mean_filled", "neg_mean_filled"])
+            elif {"pos_mean", "neg_mean"} <= set(nlp_scores.columns):
+                target_cols.extend(["pos_mean", "neg_mean"])
+            for col in target_cols:
+                sentiment_fig.add_trace(
+                    go.Scatter(
+                        x=nlp_scores.index,
+                        y=nlp_scores[col],
+                        name=col.replace("_filled", "").title(),
+                    )
+                )
+            source_col = (
+                "pos_minus_neg_filled"
+                if "pos_minus_neg_filled" in nlp_scores.columns
+                else nlp_scores.columns[0]
+            )
+            sentiment_fig.add_trace(
+                go.Scatter(
+                    x=nlp_scores.index,
+                    y=nlp_scores[source_col],
+                    name="Blend Sentiment",
+                    line={"color": "#10b981", "width": 3},
+                )
+            )
+            sentiment_fig.update_layout(title="FinBERT Sentiment")
+            show_plotly(sentiment_fig)
+        else:
+            st.info(
+                "NLP sentiment parquet missing "
+                "(data/interim/nlp_regime_scores.parquet)."
+            )
+
+        if not llm_log.empty and "nlp_regime" in llm_log.columns:
+            bar_df = llm_log.tail(60).copy()
+            colors = np.where(bar_df["nlp_regime"] >= 0, "#22d3ee", "#f43f5e")
+            regime_fig = go.Figure()
+            regime_fig.add_trace(
+                go.Bar(
+                    x=bar_df["date"],
+                    y=bar_df["nlp_regime"],
+                    marker_color=colors,
+                    name="NLP Regime",
+                )
+            )
+            regime_fig.update_layout(title="LLM NLP Regime (recent 5y)")
+            show_plotly(regime_fig)
+        else:
+            st.info("Regime bar chart unavailable - LLM log missing nlp_regime.")
+
+        if not llm_log.empty and "lambda" in llm_log.columns:
+            llm_log = llm_log.copy()
+            llm_log["lambda_ema"] = smooth_lambda(llm_log["lambda"])
+            lam_fig = go.Figure()
+            lam_fig.add_trace(
+                go.Scatter(
+                    x=llm_log["date"],
+                    y=llm_log["lambda_ema"],
+                    line={"color": "#fde047"},
+                    name="λ EMA",
+                )
+            )
+            lam_fig.update_layout(title="Blend Weight λ (6M EMA)")
+            show_plotly(lam_fig)
+            if {"mri"} <= set(llm_log.columns):
+                dual_fig = go.Figure()
+                dual_fig.add_trace(
+                    go.Scatter(
+                        x=llm_log["date"],
+                        y=llm_log["lambda_ema"],
+                        line={"color": "#fde047"},
+                        name="λ EMA",
+                        yaxis="y1",
+                    )
+                )
+                dual_fig.add_trace(
+                    go.Scatter(
+                        x=llm_log["date"],
+                        y=llm_log["mri"],
+                        line={"color": "#38bdf8"},
+                        name="Macro MRI",
+                        yaxis="y2",
+                    )
+                )
+                dual_fig.update_layout(
+                    title="λ(t) vs Macro Regime Index",
+                    yaxis=dict(title="λ EMA"),
+                    yaxis2=dict(
+                        title="MRI",
+                        overlaying="y",
+                        side="right",
+                    ),
+                )
+                show_plotly(dual_fig)
+                dyn = inverse_variance(llm_log["mri"]).reindex(llm_log.index)
+                dyn_fig = go.Figure()
+                dyn_fig.add_trace(
+                    go.Scatter(
+                        x=llm_log["date"],
+                        y=dyn,
+                        line={"color": "#34d399"},
+                        name="λ(t)",
+                    )
+                )
+                dyn_fig.update_layout(title="Dynamic λ(t) (Inverse Regime Variance)")
+                show_plotly(dyn_fig)
+            if {"mri", "nlp_regime"} <= set(llm_log.columns):
+                yearly = (
+                    llm_log.set_index("date")[["mri", "nlp_regime"]]
+                    .dropna()
+                    .resample("YE")
+                    .mean()
+                )
+                if not yearly.empty:
+                    st.caption("Regime Bias Summary")
+                    for year, row in yearly.tail(3).iterrows():
+                        macro_trend = "↑" if row["mri"] >= 0 else "↓"
+                        tone_trend = "↑" if row["nlp_regime"] >= 0 else "↓"
+                        bias = "Policy Tightening" if macro_trend == "↑" and tone_trend == "↓" else "Policy Easing"
+                        st.info(
+                            f"**{year.year}** — Macro {macro_trend} / Tone {tone_trend} → {bias} bias"
+                        )
+        else:
+            st.info("Lambda history unavailable - missing llm_policy_log.csv.")
+
+    aux_cols = st.columns(2, gap="large")
+    with aux_cols[0]:
+        lambda_hist = _lambda_histogram(llm_log, lambda_target)
+        if lambda_hist is not None:
+            show_plotly(lambda_hist)
+    with aux_cols[1]:
+        corr_fig = _macro_nlp_correlation(macro_panel, llm_log)
+        if corr_fig is not None:
+            show_plotly(corr_fig)
+
+    latest = llm_log.iloc[-1] if not llm_log.empty else None
+    if latest is not None:
+        st.markdown(f"### Regime Insight ({pd.Timestamp(latest['date']):%b %Y})")
+        st.info(regime_commentary(latest))
+    elif not nlp_scores.empty:
+        last_date = nlp_scores.index[-1]
+        fallback_row = pd.Series(
+            {
+                "mri": np.nan,
+                "nlp_regime": float(
+                    nlp_scores.get("pos_minus_neg_filled", nlp_scores.iloc[:, 0]).iloc[
+                        -1
+                    ]
+                ),
+            }
+        )
+        st.markdown(f"### Regime Insight ({pd.Timestamp(last_date):%b %Y})")
+        st.info(regime_commentary(fallback_row))
 
     st.divider()
-    subcols = st.columns(2)
-    if not ablation.empty:
-        subcols[0].subheader("Factor Ablation")
-        subcols[0].dataframe(ablation)
-        ablation_fig = px.bar(
-            ablation,
-            x="factor",
-            y="delta_sharpe",
-            color="delta_sharpe",
-            color_continuous_scale="RdBu",
-            title="ΔSharpe by Factor",
+    col_policy, col_download = st.columns([3, 2])
+    if latest is not None:
+        weights_cols = [col for col in latest.index if col.startswith("w_llm_")]
+        if weights_cols:
+            policy_fig = go.Figure()
+            policy_fig.add_trace(
+                go.Bar(
+                    x=[col.replace("w_llm_", "") for col in weights_cols],
+                    y=[latest[col] for col in weights_cols],
+                    marker_color="#fb7185",
+                    name="LLM weights",
+                )
+            )
+            policy_fig.update_layout(title="Latest LLM Policy Weights")
+            with col_policy:
+                show_plotly(policy_fig)
+        rationale = latest.get("rationale", "")
+        with st.expander("Latest LLM Rationale", expanded=False):
+            if isinstance(rationale, str) and rationale.strip():
+                st.write(rationale)
+            else:
+                st.write("No rationale captured for the latest policy.")
+    else:
+        st.info(
+            "LLM policy log is empty. Run the engine to populate "
+            "data/processed/llm_policy_log.csv."
         )
-        apply_plot_theme(ablation_fig)
-        show_plotly(ablation_fig)
-    else:
-        subcols[0].info("Ablation summary not available.")
 
-    if not sweep.empty:
-        subcols[1].subheader("Hyperparameter Sweep")
-        subcols[1].dataframe(sweep)
-        sweep_fig = px.scatter(
-            sweep,
-            x="temperature",
-            y="sharpe",
-            color="ridge_alpha",
-            size="ann_ret",
-            hover_data=["ann_vol", "max_dd"],
-            color_continuous_scale="Turbo",
-            title="Sharpe by Hyperparameters",
+    if not llm_log.empty:
+        csv_buf = StringIO()
+        llm_log.to_csv(csv_buf, index=False)
+        col_download.download_button(
+            "Download LLM Policy Log",
+            csv_buf.getvalue(),
+            file_name="llm_policy_log.csv",
+            mime="text/csv",
         )
-        apply_plot_theme(sweep_fig)
-        show_plotly(sweep_fig)
     else:
-        subcols[1].info("Sweep summary not available.")
+        col_download.info("LLM policy log not found.")
+
+    render_report_download(key="report_macro")
 
 
-def nlp_regimes_page(config_path: Path, images: dict[str, Path | None]) -> None:
-    regime_summary = loader.load_latest_regime(config_path)
-    regime_coverage = loader.load_latest_regime_coverage(config_path)
-    st.subheader("Monthly Coverage")
-    if regime_coverage.empty:
-        st.info("Regime coverage table not available.")
-    else:
-        st.dataframe(regime_coverage)
+def tearsheet_page(
+    bt: pd.DataFrame,
+    cfg: ConfigModel,
+    images: dict[str, Path | None],
+    sharpe_target: float | None = None,
+) -> None:
+    if bt.empty:
+        st.info("Backtest results unavailable for tearsheet visuals.")
+        return
+    net, rf = loader.get_return_series(bt, cfg)
+    cum = (1 + net).cumprod()
+    drawdown = cum / cum.cummax() - 1
+    roll_sharpe = rolling_sharpe_excess(net - rf)
 
-    st.subheader("Regime Summary")
-    if regime_summary.empty:
-        st.info("Regime summary CSV not found.")
-    else:
-        st.dataframe(regime_summary)
+    col_left, col_right = st.columns(2, gap="large")
+    with col_left:
+        dd_fig = go.Figure()
+        dd_fig.add_trace(
+            go.Scatter(
+                x=drawdown.index,
+                y=drawdown.values,
+                fill="tozeroy",
+                line={"color": "#fb7185"},
+                name="Drawdown",
+            )
+        )
+        dd_fig.update_layout(title="Drawdown (Enlarged)")
+        show_plotly(dd_fig)
+    with col_right:
+        rs_fig = go.Figure()
+        rs_fig.add_trace(
+            go.Scatter(
+                x=roll_sharpe.index,
+                y=roll_sharpe.values,
+                line={"color": "#2dd4bf"},
+                name="Rolling Sharpe",
+            )
+        )
+        if sharpe_target and sharpe_target > 0:
+            rs_fig.add_hline(
+                y=sharpe_target,
+                line_color="#facc15",
+                line_dash="dash",
+                annotation_text=f"Target {sharpe_target:.1f}",
+                annotation_position="top left",
+            )
+        rs_fig.update_layout(title="Rolling Sharpe (Enlarged)")
+        show_plotly(rs_fig)
 
-    if images.get("regime"):
-        st.subheader("Regime Return Distribution")
-        st.image(str(images["regime"]), width="stretch")
-    else:
-        st.info("Regime boxplot image not found.")
+    st.markdown(
+        "**Tearsheet Context** - Larger drawdown and rolling performance visuals "
+        "for presentation-ready screenshots."
+    )
+
+    if images.get("tearsheet"):
+        st.image(str(images["tearsheet"]), caption="MacroTone Tearsheet")
+    elif images.get("rolling"):
+        st.image(str(images["rolling"]), caption="Rolling Sharpe Snapshot")
+
+    render_report_download(key="report_tearsheet")
 
 
 def main() -> None:
     config_path = _config_picker()
+    cfg_for_sidebar = loader._load_config(config_path)
+    settings = _sidebar_controls(cfg_for_sidebar)
     with st.spinner("Loading analytics..."):
         data = get_data(str(config_path.resolve()))
 
     bt = data["backtest"]
     cfg = data["cfg"]
+    baseline_macro = _latest_macro_snapshot(bt)
+    baseline_nlp = _latest_nlp_snapshot(bt)
+    baseline_weights = _latest_llm_weights(data["llm_log"])
+    latest_returns = None
+    ret_cols = bt.filter(like="ret_")
+    if not ret_cols.empty:
+        latest_returns = ret_cols.iloc[-1].rename(
+            lambda col: col.replace("ret_", "")
+        )
 
-    tabs = st.tabs(["Overview", "Signals & Weights", "Diagnostics", "NLP Regimes"])
+    tabs = st.tabs(
+        [
+            "Overview",
+            "Signals & Weights",
+            "Diagnostics",
+            "Macro & NLP",
+            "Tearsheet",
+            "Data QA",
+            "Simulator",
+        ]
+    )
 
     with tabs[0]:
-        overview_page(bt, cfg, data["images"], data["assets"], config_path)
+        overview_page(bt, cfg, config_path, settings)
 
     with tabs[1]:
         signals_page(bt, data["turnover"])
 
     with tabs[2]:
-        diagnostics_page(
+        diagnostics_tab.render(
             data["ic_summary"],
             data["ic_rolling"],
             data["ablation"],
             data["sweep"],
+            bt,
+            data["macro_panel"],
+            data["llm_log"],
+            alpha_hint=float(settings.get("alpha_override", 0.0)),
         )
+        render_report_download(key="report_diagnostics")
 
     with tabs[3]:
-        nlp_regimes_page(config_path, data["images"])
+        macro_nlp_page(
+            config_path,
+            data["macro_panel"],
+            data["llm_log"],
+            data["nlp_scores"],
+            fast_mode=settings["fast_mode"],
+            lambda_target=float(settings.get("lambda_prior", 0.0)),
+        )
+
+    with tabs[4]:
+        tearsheet_page(bt, cfg, data["images"], float(settings.get("sharpe_target", 0.0)))
+
+    with tabs[5]:
+        st.markdown("<span id='data-qa-tab'></span>", unsafe_allow_html=True)
+        dataqa_tab.render(data["macro_panel"])
+
+    with tabs[6]:
+        simulator_tab.render(
+            baseline_macro,
+            baseline_nlp,
+            baseline_weights,
+            latest_returns=latest_returns,
+            cost_bps=float(cfg.portfolio.cost_bps),
+        )
+        render_report_download(key="report_simulator")
 
 
 if __name__ == "__main__":

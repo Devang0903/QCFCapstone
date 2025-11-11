@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import (
@@ -29,6 +29,7 @@ class ProjectConfig(BaseModel):
     end: date
     rebalance: str = Field(min_length=1)
     rf_col: str = Field(default="RF", min_length=1)
+    benchmark: Literal["SPY", "EQUAL_FF", "RISK_PARITY"] = "SPY"
 
     @field_validator("end")
     @classmethod
@@ -78,8 +79,10 @@ class CostsConfig(BaseModel):
 class PortfolioConfig(BaseModel):
     allocator: AllocatorType
     long_only: bool = True
+    beta_neutral: bool = False
     k_top: PositiveInt | None = Field(default=None)
     temperature: PositiveFloat = Field(default=1.0)
+    risk_halflife: PositiveInt = Field(default=12)
     trade_threshold: float = Field(
         default=0.0,
         ge=0.0,
@@ -89,7 +92,7 @@ class PortfolioConfig(BaseModel):
     smooth_lambda: float = Field(default=0.0, ge=0.0, le=1.0)
     risk_target_ann: float = Field(default=0.0, ge=0.0)
     weight_cap: float = Field(default=1.0, ge=0.0)
-    cost_bps: float = Field(default=0.0, ge=0.0)
+    cost_bps: float = Field(default=10.0, ge=0.0)
     borrow_cap: float | None = Field(default=None, ge=0.0)
     floor_cash: float | None = Field(default=None)
     temperature_grid: list[PositiveFloat] | None = Field(default=None)
