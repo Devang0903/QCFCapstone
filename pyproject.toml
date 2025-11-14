@@ -13,6 +13,7 @@ dependencies = [
     "empyrical-reloaded==0.5.10",
     "fredapi>=0.5.2",
     "hmmlearn>=0.3.3",
+    "joblib>=1.4.2",
     "lightgbm>=4.6.0",
     "loguru>=0.7.3",
     "lxml>=6.0.2",

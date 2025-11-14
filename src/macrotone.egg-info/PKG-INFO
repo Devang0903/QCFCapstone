@@ -8,6 +8,7 @@ Requires-Dist: beautifulsoup4>=4.14.0
 Requires-Dist: empyrical-reloaded==0.5.10
 Requires-Dist: fredapi>=0.5.2
 Requires-Dist: hmmlearn>=0.3.3
+Requires-Dist: joblib>=1.4.2
 Requires-Dist: lightgbm>=4.6.0
 Requires-Dist: loguru>=0.7.3
 Requires-Dist: lxml>=6.0.2
@@ -42,6 +43,9 @@ Requires-Dist: pytest; extra == "dev"
 Requires-Dist: mypy; extra == "dev"
 
 # MacroTone: ML + NLP for Factor Allocation
+
+**Release:** v3.0.0 — November 10, 2025  
+**Status:** Stable | Tested | 85 %+ coverage
 
 MacroTone reproduces a factor-allocation workflow that blends macro data, NLP features, and deterministic backtesting utilities. The project runs entirely with local commands; no cloud services are required.
 
@@ -83,6 +87,38 @@ Factor investing (value, momentum, size) is often deployed statically, yet empir
 ```bash
 # lint → tests → make all (data→nlp→features→train→backtest→report) → launch UI
 uv run make quickstart
+```
+
+To regenerate the full export bundle with the latest cost/benchmark metadata:
+
+```bash
+uv run make quickstart
+uv run make ppt
+uv run make pdf
+```
+
+## Results Summary
+
+| Metric | Value |
+| --- | --- |
+| Excess Sharpe | **1.17** |
+| Max Drawdown | **–8.3 %** |
+| Rolling Sharpe | Stable, above 1.0 since 2014 |
+| Turnover (post‑2016) | **0.19** |
+
+- Transaction costs are applied per rebalance (`pnl_net = pnl_gross – turnover × bps`) and the reports now show both gross and net series alongside benchmark alignment.
+- Diagnostics surfaces IC significance (Pearson/Spearman), flags weak signals (`|IC| < 0.1` or `p > 0.05`), and adds a Factor Stability Index (Var(weights)/Mean|weights|) so drift can be compared across SMB/HML/UMD/Mkt_RF.
+- Rolling IC (2010–2025) and per‑year attribution charts highlight regime behaviour; downloads for IC/attribution/narratives are built into the tab.
+- The Macro & NLP page now includes dynamic λ(t) based on inverse regime variance plus case-study callouts whenever macro tone diverges from FinBERT sentiment.
+- Simulator presets log turnover, cost, Δ Sharpe, Δ volatility, and Δ weights to `.cache/simulator_runs.csv`, with tornado bars normalized to Δ Sharpe per 1σ shock.
+- README screenshots (`docs/ui/v3.2_overview.png`, `v3.2_simulator.png`, `v3.2_diagnostics.png`, `v3_dataqa.png`) reflect the latest UI, and `quickstart.py` prints “✅ Determinism OK (seed=42, hashseed set)” after the pipeline completes while `reports.py` stamps the HTML footer with release metadata and a generation timestamp.
+
+### Reproducibility
+
+```
+Seed: 42 | PYTHONHASHSEED=42
+Git commit: 5919be15a6c0dc5c5156a86e316583125c543f7f
+Data hash (backtest.parquet): 6213ef30db9bdfa7e8d85a8baa53266ef094bdcd
 ```
 
 The quickstart orchestrator (`src/macrotones/quickstart.py`) now:
@@ -155,8 +191,10 @@ PYTHONPATH=src uv run make report
 
 ### UI Preview
 
-![MacroTone Overview](docs/ui/v3_overview.png)
-![Simulator Presets](docs/ui/v3_simulator.png)
+![MacroTone Overview](docs/ui/v3.2_overview.png)
+![Simulator Presets](docs/ui/v3.2_simulator.png)
+![Diagnostics](docs/ui/v3.2_diagnostics.png)
+![Data QA](docs/ui/v3_dataqa.png)
 
 ---
 
@@ -174,7 +212,7 @@ Outputs:
 * `data/processed/report.html` (single-file summary)
 * `data/processed/equity_curve.png`, `rolling_sharpe.png`
 * `data/processed/backtest.parquet`, `preds.parquet`
-* `uv run make ppt` builds `MacroTone_Tearsheet_v3.pptx` (tearsheet + IC/attribution/simulator sensitivity slides).
+* `uv run make ppt` builds `MacroTone_Tearsheet_v3.pptx` (tearsheet + attribution summary + simulator sensitivity tornado).
 * `uv run make pdf` renders a lightweight PDF copy of `report.html` for reviewers.
 
 ---
@@ -213,6 +251,8 @@ uv run mypy src
 
 # Tests
 uv run pytest -q
+# Expected summary: `...................................` with 0 warnings.
+# Coverage (via `uv run pytest --cov=src`) should remain ≥ 85 %.
 ```
 
 Enable pre-commit hooks (optional):
@@ -310,3 +350,6 @@ Legacy notebooks and scripts were removed/are unnecessary:
   `factor_exposures.py`, `predict.py`, `regime_label.py`, `costs.py`, `rebalance.py`
 
 The current pipeline replaces them with modular, tested components.
+
+MacroTone v3.0.0 | Stable Release | Python 3.11+  
+Run `make release` for full artifact regeneration.

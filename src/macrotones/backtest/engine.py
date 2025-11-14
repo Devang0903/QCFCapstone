@@ -11,6 +11,7 @@ import pandas as pd
 from macrotones.backtest.config import BacktestConfig
 from macrotones.backtest.errors import BacktestError
 from macrotones.backtest.metrics import annualize_monthly, max_drawdown, sharpe_excess
+from macrotones.backtest.performance import generate_performance_artifacts
 from macrotones.backtest.utils import (
     apply_trade_threshold,
     compute_slippage,
@@ -355,6 +356,7 @@ def main(config_path: str | Path = DEFAULT_CONFIG_PATH) -> None:
     print(f"Saved backtest results -> {base_path}")
 
     save_turnover_rolling(processed_dir, base_bt)
+    generate_performance_artifacts(base_bt, ff, processed_dir, config)
 
     base_sharpe = sharpe_excess(base_bt["net_excess"])
     base_ic = {factor: compute_ic(preds, ff, factor) for factor in factors}

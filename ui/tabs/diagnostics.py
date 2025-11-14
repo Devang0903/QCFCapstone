@@ -3,6 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
 import streamlit as st
 
 try:  # noqa: F401  # pragma: no cover - optional dependency
@@ -19,6 +20,147 @@ SIGNIFICANCE_COLORS = {
     "p < 0.05": "#22c55e",
     "n.s.": "#94a3b8",
 }
+
+
+def _alpha_beta_section(alpha_df: pd.DataFrame) -> None:
+    if alpha_df.empty:
+        st.info("Alpha decomposition artifact missing.")
+        return
+    df = alpha_df.copy()
+    df.index = pd.to_datetime(df.index)
+    df = df.sort_index()
+    df["alpha_ann"] = df["alpha"] * 12
+    alpha_fig = px.line(
+        df,
+        y="alpha_ann",
+        title="Rolling α (annualized, 36M)",
+        markers=False,
+        labels={"value": "Alpha"},
+    )
+    alpha_fig.update_layout(xaxis_title="Date", yaxis_title="α (annualized)")
+    show_plotly(alpha_fig)
+
+    beta_cols = [col for col in df.columns if col.startswith("beta_")]
+    if beta_cols:
+        beta_frame = df[beta_cols].rename(
+            columns=lambda col: col.replace("beta_", "")
+        )
+        beta_fig = px.line(beta_frame, title="Rolling β Exposures")
+        beta_fig.update_layout(xaxis_title="Date", yaxis_title="β")
+        show_plotly(beta_fig)
+
+    contrib_cols = [col for col in df.columns if col.startswith("contrib_")]
+    if contrib_cols and st.checkbox("Show factor contributions", key="contrib_toggle"):
+        contrib_frame = df[contrib_cols].rename(
+            columns=lambda col: col.replace("contrib_", "")
+        )
+        contrib_fig = px.area(
+            contrib_frame,
+            title="Average Factor Contributions (36M window)",
+        )
+        contrib_fig.update_layout(xaxis_title="Date", yaxis_title="Contribution")
+        show_plotly(contrib_fig)
+
+
+def _tracking_error_section(tracking_df: pd.DataFrame) -> None:
+    if tracking_df.empty:
+        st.info("Tracking error artifact missing.")
+        return
+    df = tracking_df.copy()
+    df.index = pd.to_datetime(df.index)
+    te_fig = px.line(
+        df,
+        y="tracking_error",
+        title="Rolling Tracking Error (12M)",
+        color_discrete_sequence=["#f87171"],
+    )
+    te_fig.update_layout(xaxis_title="Date", yaxis_title="Tracking Error")
+    show_plotly(te_fig)
+
+    corr_fig = go.Figure()
+    if "rolling_corr" in df.columns:
+        corr_fig.add_trace(
+            go.Scatter(
+                x=df.index,
+                y=df["rolling_corr"],
+                name="Corr(Strategy, Market)",
+                line={"color": "#60a5fa"},
+            )
+        )
+    if "information_ratio" in df.columns:
+        corr_fig.add_trace(
+            go.Scatter(
+                x=df.index,
+                y=df["information_ratio"],
+                name="Information Ratio",
+                line={"color": "#34d399"},
+                yaxis="y2",
+            )
+        )
+        corr_fig.update_layout(
+            yaxis2=dict(
+                title="Information Ratio",
+                overlaying="y",
+                side="right",
+            )
+        )
+    corr_fig.update_layout(
+        title="Rolling Correlation & Information Ratio",
+        xaxis_title="Date",
+        yaxis_title="Correlation",
+    )
+    show_plotly(corr_fig)
+
+
+def _excess_chart(excess_df: pd.DataFrame) -> None:
+    if excess_df.empty:
+        st.info("Excess vs market parquet missing.")
+        return
+    df = excess_df.copy()
+    df.index = pd.to_datetime(df.index)
+    cum_excess = df["excess_vs_market"].cumsum()
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=cum_excess.index,
+            y=cum_excess.values,
+            name="Cumulative Excess",
+            line={"color": "#fde047"},
+        )
+    )
+    fig.update_layout(
+        title="Cumulative Excess Return (Strategy – Market)",
+        xaxis_title="Date",
+        yaxis_title="Cum Excess (bps)",
+    )
+    show_plotly(fig)
+
+
+def _drawdown_section(drawdown_df: pd.DataFrame) -> None:
+    if drawdown_df.empty:
+        st.info("Drawdown attribution file missing.")
+        return
+    st.dataframe(drawdown_df, width="stretch")
+    pivot = (
+        drawdown_df.pivot_table(
+            index="event",
+            columns="factor",
+            values="contribution",
+            aggfunc="sum",
+        )
+        .fillna(0.0)
+        .reset_index()
+    )
+    long_df = pivot.melt("event", var_name="factor", value_name="contribution")
+    fig = px.bar(
+        long_df,
+        x="event",
+        y="contribution",
+        color="factor",
+        title="Drawdown Attribution by Factor",
+    )
+    fig.update_layout(xaxis_title="Drawdown (start)", yaxis_title="P&L Contribution")
+    show_plotly(fig)
 
 
 def _prepare_ic_frame(ic_summary: pd.DataFrame) -> pd.DataFrame:
@@ -224,6 +366,38 @@ def _case_studies(llm_log: pd.DataFrame) -> None:
         )
 
 
+def _bootstrap_section(summary: dict[str, float]) -> None:
+    if not summary:
+        st.info("Bootstrap Sharpe summary missing.")
+        return
+    cols = st.columns(3)
+    cols[0].metric("Sharpe*", f"{summary.get('point_estimate', float('nan')):0.2f}")
+    cols[1].metric("Boot Mean", f"{summary.get('bootstrap_mean', float('nan')):0.2f}")
+    cols[2].metric("t-stat", f"{summary.get('t_stat', float('nan')):0.2f}")
+    st.caption(
+        f"n={summary.get('n', 0)} | "
+        f"p05={summary.get('p05', float('nan')):0.2f} "
+        f"p95={summary.get('p95', float('nan')):0.2f} "
+        f"| p-value={summary.get('p_value', float('nan')):0.3f}"
+    )
+
+
+def _regime_information(regime_df: pd.DataFrame) -> None:
+    if regime_df.empty:
+        st.info("Regime information ratio table missing.")
+        return
+    st.dataframe(regime_df, width="stretch")
+    fig = px.bar(
+        regime_df.reset_index(),
+        x="regime",
+        y="information_ratio",
+        color="regime",
+        title="Information Ratio by Regime",
+    )
+    fig.update_layout(xaxis_title="Regime", yaxis_title="Information Ratio")
+    show_plotly(fig)
+
+
 def render(
     ic_summary: pd.DataFrame,
     ic_rolling: pd.DataFrame,
@@ -233,7 +407,39 @@ def render(
     macro_panel: pd.DataFrame,
     llm_log: pd.DataFrame,
     alpha_hint: float | None = None,
+    alpha_decomp: pd.DataFrame | None = None,
+    tracking_error: pd.DataFrame | None = None,
+    drawdown_attr: pd.DataFrame | None = None,
+    bootstrap_summary: dict[str, float] | None = None,
+    regime_info: pd.DataFrame | None = None,
+    excess_market: pd.DataFrame | None = None,
 ) -> None:
+    alpha_df = alpha_decomp if alpha_decomp is not None else pd.DataFrame()
+    tracking_df = tracking_error if tracking_error is not None else pd.DataFrame()
+    drawdown_df = drawdown_attr if drawdown_attr is not None else pd.DataFrame()
+    excess_df = excess_market if excess_market is not None else pd.DataFrame()
+    regime_df = regime_info if regime_info is not None else pd.DataFrame()
+    bootstrap_stats = bootstrap_summary or {}
+
+    st.subheader("Performance Diagnostics")
+    perf_cols = st.columns(2, gap="large")
+    with perf_cols[0]:
+        _alpha_beta_section(alpha_df)
+    with perf_cols[1]:
+        _tracking_error_section(tracking_df)
+
+    st.subheader("Excess Return vs. Market")
+    _excess_chart(excess_df)
+
+    st.subheader("Drawdown Attribution")
+    _drawdown_section(drawdown_df)
+
+    st.subheader("Resampled Sharpe")
+    _bootstrap_section(bootstrap_stats)
+
+    st.subheader("Regime Information Ratio")
+    _regime_information(regime_df)
+
     ic_df = pd.DataFrame()
     cols = st.columns(2, gap="large")
     if not ic_summary.empty:

@@ -201,6 +201,12 @@ def _load_all(config_path: Path) -> dict[str, pd.DataFrame | Path | dict | Confi
     ablation = loader.load_ablation(config_path)
     sweep = loader.load_sweep(config_path)
     turnover = loader.load_turnover(config_path)
+    alpha_decomp = loader.load_alpha_decomposition(config_path)
+    tracking_error = loader.load_tracking_error(config_path)
+    excess_market = loader.load_excess_market(config_path)
+    drawdown_attr = loader.load_drawdown_attribution(config_path)
+    bootstrap_summary = loader.load_bootstrap_sharpe(config_path)
+    regime_info = loader.load_regime_information(config_path)
     regime_coverage = loader.load_regime_coverage(config_path)
     images = loader.get_report_images(config_path)
     llm_log = load_llm_policy_log(config_path)
@@ -214,6 +220,12 @@ def _load_all(config_path: Path) -> dict[str, pd.DataFrame | Path | dict | Confi
         "ablation": ablation,
         "sweep": sweep,
         "turnover": turnover,
+        "alpha_decomp": alpha_decomp,
+        "tracking_error": tracking_error,
+        "excess_market": excess_market,
+        "drawdown_attr": drawdown_attr,
+        "bootstrap_sharpe": bootstrap_summary,
+        "regime_info": regime_info,
         "regime_coverage": regime_coverage,
         "images": images,
         "llm_log": llm_log,
@@ -926,6 +938,12 @@ def main() -> None:
             data["macro_panel"],
             data["llm_log"],
             alpha_hint=float(settings.get("alpha_override", 0.0)),
+            alpha_decomp=data["alpha_decomp"],
+            tracking_error=data["tracking_error"],
+            drawdown_attr=data["drawdown_attr"],
+            bootstrap_summary=data["bootstrap_sharpe"],
+            regime_info=data["regime_info"],
+            excess_market=data["excess_market"],
         )
         render_report_download(key="report_diagnostics")
 

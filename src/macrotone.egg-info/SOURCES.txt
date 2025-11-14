@@ -7,6 +7,7 @@ src/macrotone.egg-info/requires.txt
 src/macrotone.egg-info/top_level.txt
 src/macrotones/__init__.py
 src/macrotones/cli.py
+src/macrotones/datahub.py
 src/macrotones/py.typed
 src/macrotones/quickstart.py
 src/macrotones/api/__init__.py
@@ -17,6 +18,7 @@ src/macrotones/backtest/diagnostics_alpha.py
 src/macrotones/backtest/engine.py
 src/macrotones/backtest/errors.py
 src/macrotones/backtest/metrics.py
+src/macrotones/backtest/performance.py
 src/macrotones/backtest/report_regime.py
 src/macrotones/backtest/report_summary.py
 src/macrotones/backtest/reports.py
@@ -35,6 +37,7 @@ src/macrotones/data/nlp_sentiment.py
 src/macrotones/diagnostics/__init__.py
 src/macrotones/diagnostics/attribution.py
 src/macrotones/diagnostics/ic.py
+src/macrotones/diagnostics/performance.py
 src/macrotones/features/dataset.py
 src/macrotones/fusion/__init__.py
 src/macrotones/fusion/llm_allocator.py
@@ -52,14 +55,21 @@ src/macrotones/tools/audit_data.py
 src/macrotones/tools/sample_data.py
 src/macrotones/utils/__init__.py
 src/macrotones/utils/html_to_pdf.py
+src/macrotones/utils/narrative.py
+src/macrotones/utils/regime.py
 src/macrotones/utils/seed.py
 tests/test_allocators.py
+tests/test_alpha_significance.py
 tests/test_backtest_costs.py
 tests/test_fetch_fred.py
 tests/test_finbert_scoring.py
 tests/test_fusion_pipeline.py
 tests/test_llm_allocator.py
+tests/test_macro_lambda_drift.py
 tests/test_macro_loader.py
 tests/test_nlp_sentiment.py
 tests/test_plotly_config.py
+tests/test_regime_utils.py
+tests/test_reproducibility.py
 tests/test_seed.py
+tests/test_simulator.py
