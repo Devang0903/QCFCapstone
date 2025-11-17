@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any, cast
@@ -33,6 +34,8 @@ try:
 except FileNotFoundError:
     CONFIG = {}
 NLP_BLEND = bool(CONFIG.get("nlp_blend", True))
+DATE_PATTERN = re.compile(r"\d{4}[-_/]\d{2}[-_/]\d{2}")
+MONTH_PATTERN = re.compile(r"\d{4}[-_/]\d{2}")
 
 
 def configure_logging() -> None:
@@ -129,9 +132,18 @@ def load_doc_cache() -> pd.DataFrame:
 
 def parse_doc_date(path: Path) -> pd.Timestamp | None:
     stem = path.stem
-    ts = pd.to_datetime(stem[:10], errors="coerce")
-    if pd.isna(ts):
-        ts = pd.to_datetime(stem[:7] + "-01", errors="coerce")
+    token: str | None = None
+    match = DATE_PATTERN.search(stem)
+    if match:
+        token = match.group(0)
+    else:
+        month_match = MONTH_PATTERN.search(stem)
+        if month_match:
+            token = f"{month_match.group(0)}-01"
+    if token is None:
+        return None
+    normalized = token.replace("_", "-").replace("/", "-")
+    ts = pd.to_datetime(normalized, errors="coerce")
     if pd.isna(ts):
         return None
     return month_end(pd.Timestamp(ts))

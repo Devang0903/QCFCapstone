@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -128,3 +129,13 @@ def test_aggregate_monthly_generates_filled_columns() -> None:
     assert filled_cols, "Expected _filled smoothing columns to be created"
     assert "pos_minus_neg" in monthly.columns
     assert (monthly["pos_minus_neg_filled"] != monthly["pos_minus_neg"]).any()
+
+
+def test_parse_doc_date_handles_prefixed_filename() -> None:
+    ts = finbert_scoring.parse_doc_date(Path("fomc_2005-01-31_0.txt"))
+    assert ts == pd.Timestamp("2005-01-31")
+
+
+def test_parse_doc_date_handles_month_only_pattern() -> None:
+    ts = finbert_scoring.parse_doc_date(Path("minutes_2008-05_summary"))
+    assert ts == pd.Timestamp("2008-05-31")
