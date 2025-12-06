@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any, cast
@@ -10,9 +11,12 @@ from typing import Any, cast
 import numpy as np
 import pandas as pd
 import torch
+import yaml
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 from transformers.modeling_utils import PreTrainedModel
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
+
+from macrotones.nlp import lmdict, topics
 
 RAW = Path("data/raw/fomc")
 INT = Path("data/interim")
@@ -24,6 +28,14 @@ CHUNK_TOKENS = 800
 CHUNK_OVERLAP = 200
 FALLBACK_CHARS = 1_000
 HALF_LIFE = 3  # months
+
+try:
+    CONFIG = yaml.safe_load(Path("config/project.yaml").read_text(encoding="utf-8"))
+except FileNotFoundError:
+    CONFIG = {}
+NLP_BLEND = bool(CONFIG.get("nlp_blend", True))
+DATE_PATTERN = re.compile(r"\d{4}[-_/]\d{2}[-_/]\d{2}")
+MONTH_PATTERN = re.compile(r"\d{4}[-_/]\d{2}")
 
 
 def configure_logging() -> None:
@@ -120,9 +132,18 @@ def load_doc_cache() -> pd.DataFrame:
 
 def parse_doc_date(path: Path) -> pd.Timestamp | None:
     stem = path.stem
-    ts = pd.to_datetime(stem[:10], errors="coerce")
-    if pd.isna(ts):
-        ts = pd.to_datetime(stem[:7] + "-01", errors="coerce")
+    token: str | None = None
+    match = DATE_PATTERN.search(stem)
+    if match:
+        token = match.group(0)
+    else:
+        month_match = MONTH_PATTERN.search(stem)
+        if month_match:
+            token = f"{month_match.group(0)}-01"
+    if token is None:
+        return None
+    normalized = token.replace("_", "-").replace("/", "-")
+    ts = pd.to_datetime(normalized, errors="coerce")
     if pd.isna(ts):
         return None
     return month_end(pd.Timestamp(ts))
@@ -182,6 +203,39 @@ def aggregate_monthly(doc_df: pd.DataFrame) -> pd.DataFrame:
     return agg
 
 
+def _add_blend_features(monthly: pd.DataFrame) -> pd.DataFrame:
+    if monthly.empty:
+        return monthly
+
+    def _zscore(series: pd.Series) -> pd.Series:
+        std = series.std(ddof=0)
+        if std == 0 or np.isnan(std):
+            return pd.Series(0.0, index=series.index)
+        return (series - series.mean()) / std
+
+    components = []
+    if "pos_minus_neg" in monthly.columns:
+        components.append(_zscore(monthly["pos_minus_neg"]).rename("finbert_z"))
+    if {"lm_pos_z", "lm_neg_z"} <= set(monthly.columns):
+        lm_component = monthly["lm_pos_z"] - monthly["lm_neg_z"]
+        components.append(_zscore(lm_component).rename("lm_z"))
+    if {"topic_inflation", "topic_credit"} <= set(monthly.columns):
+        topic_component = monthly["topic_inflation"] - monthly["topic_credit"]
+        components.append(_zscore(topic_component).rename("topic_z"))
+
+    if not components:
+        return monthly
+
+    z_stack = pd.concat(components, axis=1)
+    blend = z_stack.mean(axis=1)
+    monthly["pos_minus_neg_blend"] = blend
+    alpha = 1 - 0.5 ** (1 / HALF_LIFE)
+    monthly["pos_minus_neg_blend_filled"] = (
+        blend.ewm(alpha=alpha, adjust=False, ignore_na=True).mean().ffill()
+    )
+    return monthly
+
+
 def main() -> None:
     configure_logging()
     files = sorted(RAW.glob("*.txt"))
@@ -210,6 +264,12 @@ def main() -> None:
             )
             return
         monthly = aggregate_monthly(doc_df)
+        lm_monthly = lmdict.aggregate_monthly(lmdict.score_documents(doc_df))
+        topic_monthly = topics.compute_topic_intensity(doc_df)
+        monthly = monthly.join(lm_monthly, how="left")
+        monthly = monthly.join(topic_monthly, how="left")
+        if NLP_BLEND:
+            monthly = _add_blend_features(monthly)
         monthly.to_parquet(OUT)
         cache_df[["path", "sha1", "pos", "neu", "neg", "n_chunks"]].drop_duplicates(
             "sha1"
@@ -304,6 +364,12 @@ def main() -> None:
     cache_out.to_parquet(DOC_CACHE, index=False)
 
     monthly = aggregate_monthly(doc_df)
+    lm_monthly = lmdict.aggregate_monthly(lmdict.score_documents(doc_df))
+    topic_monthly = topics.compute_topic_intensity(doc_df)
+    monthly = monthly.join(lm_monthly, how="left")
+    monthly = monthly.join(topic_monthly, how="left")
+    if NLP_BLEND:
+        monthly = _add_blend_features(monthly)
     monthly.to_parquet(OUT)
 
     logging.info(

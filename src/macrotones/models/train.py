@@ -15,6 +15,86 @@ from macrotones.utils.seed import DEFAULT_SEED, set_global_seed
 
 CONFIG_PATH = Path("config/project.yaml")
 TARGETS = ["HML", "SMB", "UMD"]
+MIN_TRAIN_MONTHS = 24
+INNER_TEST_WINDOW = 6
+
+
+def _purged_splits(
+    n_obs: int,
+    purge: int,
+    embargo: int,
+    min_train: int = MIN_TRAIN_MONTHS,
+    test_window: int = INNER_TEST_WINDOW,
+) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+    if n_obs <= min_train + test_window:
+        return
+    start = min_train
+    while start + test_window <= n_obs:
+        test_idx = np.arange(start, start + test_window)
+        train_mask = np.ones(n_obs, dtype=bool)
+        train_mask[test_idx] = False
+        if purge > 0:
+            purge_start = max(0, start - purge)
+            train_mask[purge_start:start] = False
+        if embargo > 0:
+            embargo_end = min(n_obs, start + test_window + embargo)
+            train_mask[start + test_window : embargo_end] = False
+        train_idx = np.where(train_mask)[0]
+        if len(train_idx) < min_train:
+            break
+        yield train_idx, test_idx
+        start += test_window
+
+
+def crossval_select(
+    X: pd.DataFrame,
+    y: pd.DataFrame,
+    alphas: list[float],
+    seed: int,
+    purge: int,
+    embargo: int,
+) -> float:
+    """Select the ridge alpha that minimises purged validation MSE."""
+    if not alphas:
+        raise ValueError("alpha grid must contain at least one value.")
+    cleaned = X.dropna().index.intersection(y.dropna().index)
+    X = X.loc[cleaned]
+    y = y.loc[cleaned, TARGETS].astype(float)
+    n_obs = len(X)
+    if n_obs < MIN_TRAIN_MONTHS + INNER_TEST_WINDOW:
+        return float(alphas[0])
+
+    splits = list(_purged_splits(n_obs, purge, embargo))
+    if not splits:
+        return float(alphas[0])
+
+    alpha_grid = [float(a) for a in sorted(set(alphas))]
+    best_alpha = alpha_grid[0]
+    best_loss = float("inf")
+    rng = np.random.default_rng(seed)
+
+    for alpha in alpha_grid:
+        losses: list[float] = []
+        for train_idx, test_idx in splits:
+            Xtr_fold = X.iloc[train_idx]
+            Xte_fold = X.iloc[test_idx]
+            non_nan_cols = Xtr_fold.columns[Xtr_fold.notna().any(axis=0)]
+            Xtr_fold = Xtr_fold[non_nan_cols]
+            Xte_fold = Xte_fold[non_nan_cols]
+            for target in TARGETS:
+                ytr = y[target].iloc[train_idx]
+                yte = y[target].iloc[test_idx]
+                model = fit_ridge(Xtr_fold, ytr, alpha=alpha)
+                preds = predict_ridge(model, Xte_fold)
+                diff = yte.values - preds
+                losses.append(float(np.mean(diff**2)))
+        avg_loss = float(np.mean(losses)) if losses else float("inf")
+        jitter = rng.random() * 1e-9
+        if avg_loss + jitter < best_loss:
+            best_loss = avg_loss
+            best_alpha = alpha
+
+    return float(best_alpha)
 
 
 def expanding_splits(

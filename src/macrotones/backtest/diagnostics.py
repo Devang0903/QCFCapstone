@@ -3,10 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import pandas as pd
 import yaml
 
+from macrotones.diagnostics.ic import ic_summary
 from macrotones.utils.seed import DEFAULT_SEED, set_global_seed
 
 
@@ -39,28 +39,7 @@ def main() -> None:
     real_next = real_next.reindex(preds.index)
 
     # Full-sample IC/hit-rate
-    summary = []
-    for f in REPORT_FACTORS:
-        x = preds[f].astype(float)
-        y = real_next[f].astype(float).reindex_like(x)
-
-        # Drop rows where either is NaN
-        mask = x.notna() & y.notna()
-        x_clean = x[mask]
-        y_clean = y[mask]
-
-        if len(x_clean) < 2:
-            pear = spear = hit = np.nan
-        else:
-            pear = float(x_clean.corr(y_clean, method="pearson"))
-            spear = float(x_clean.corr(y_clean, method="spearman"))
-            hit = float((x_clean.mul(y_clean).gt(0)).mean())
-
-        summary.append(
-            {"factor": f, "pearson_ic": pear, "spearman_ic": spear, "hit_rate": hit}
-        )
-
-    df_sum = pd.DataFrame(summary).set_index("factor").sort_index()
+    df_sum = ic_summary(preds, real_next, REPORT_FACTORS).sort_index()
     df_sum.to_csv(pro / "ic_summary.csv")
 
     # Rolling 36m Pearson IC

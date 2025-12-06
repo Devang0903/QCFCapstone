@@ -7,6 +7,9 @@ import pandas as pd
 import yaml
 
 from macrotones.backtest import engine
+from macrotones.backtest.config import BacktestConfig
+
+np.seterr(invalid="ignore")
 
 
 def _write_config(base_dir: str, cfg: dict) -> None:
@@ -100,7 +103,7 @@ def test_engine_main_turnover_and_cost(monkeypatch, tmp_path) -> None:
     ]
     call_index = {"i": 0}
 
-    def fake_build_weights(mu, hist, cfg_port, prev_w=None):
+    def fake_build_weights(mu, hist, cfg_port, prev_w=None, risk_cov=None):
         current = weights[call_index["i"] % len(weights)]
         prev = (
             prev_w.reindex(current.index).fillna(0.0)
@@ -135,14 +138,23 @@ def test_engine_main_turnover_and_cost(monkeypatch, tmp_path) -> None:
     np.testing.assert_allclose(bt["turnover"].values, expected_turnover)
     slippage_expected = np.array(expected_turnover) * cfg["costs"]["fixed_bps"] * 1e-4
     np.testing.assert_allclose(bt["slippage"].values, slippage_expected)
-    expected_gross = [
-        0.001 + (0.5 * 0.02 + 0.5 * -0.01),
-        0.001 + (0.2 * 0.03 + 0.8 * 0.02),
-    ]
-    np.testing.assert_allclose(bt["gross_ret"].values, expected_gross, rtol=1e-9)
-    np.testing.assert_allclose(
-        bt["net_ret"].values, np.array(expected_gross) - slippage_expected
+    portfolio_cost_bps = float(cfg["portfolio"].get("cost_bps", 10.0))
+    transaction_expected = slippage_expected + np.array(expected_turnover) * (
+        portfolio_cost_bps * 1e-4
     )
+    np.testing.assert_allclose(bt["transaction_cost"].values, transaction_expected)
+    rf_monthly = ff["RF"].values / 1200.0
+    expected_gross = rf_monthly + np.array(
+        [
+            0.5 * ff.loc[idx[0], "HML"] + 0.5 * ff.loc[idx[0], "SMB"],
+            0.2 * ff.loc[idx[1], "HML"] + 0.8 * ff.loc[idx[1], "SMB"],
+        ]
+    )
+    np.testing.assert_allclose(bt["rf"].values, rf_monthly, rtol=1e-12)
+    np.testing.assert_allclose(bt["gross_ret"].values, expected_gross, rtol=1e-9)
+    expected_net = expected_gross - transaction_expected
+    np.testing.assert_allclose(bt["net_ret"].values, expected_net)
+    np.testing.assert_allclose(bt["net_excess"].values, expected_net - rf_monthly)
     assert bt["trade_mask"].tolist() == [True, True]
 
 
@@ -295,3 +307,81 @@ def test_seed_determinism(monkeypatch, tmp_path) -> None:
         result_frames.append(pd.read_parquet(backtest_path))
 
     pd.testing.assert_frame_equal(result_frames[0], result_frames[1])
+
+
+def test_beta_neutral_reduces_market_beta() -> None:
+    dates = pd.date_range("2015-01-31", periods=48, freq="ME")
+    market = np.linspace(-0.02, 0.03, len(dates)) + np.random.default_rng(0).normal(
+        0, 0.01, len(dates)
+    )
+    hml = np.sin(np.arange(len(dates)) / 3) * 0.015
+    ff = pd.DataFrame(
+        {
+            "Mkt_RF": market,
+            "HML": hml,
+            "SMB": np.zeros(len(dates)),
+            "UMD": np.zeros(len(dates)),
+            "RF": np.full(len(dates), 1.2),
+        },
+        index=dates,
+    )
+    preds = pd.DataFrame(
+        {
+            "Mkt_RF": np.full(len(dates), 0.03),
+            "HML": np.full(len(dates), 0.01),
+            "SMB": np.zeros(len(dates)),
+            "UMD": np.zeros(len(dates)),
+            "RF": np.full(len(dates), 1.2),
+        },
+        index=dates,
+    )
+    cfg_port = {
+        "allocator": "sharpe",
+        "long_only": False,
+        "trade_threshold": 0.0,
+        "beta_neutral": True,
+    }
+    cfg_costs = {"model": "fixed", "fixed_bps": 0.0}
+
+    cfg_base = BacktestConfig(
+        rebalance_freq="M",
+        trade_eps=0.0,
+        rf_col="RF",
+        beta_neutral=False,
+    )
+    cfg_neutral = BacktestConfig(
+        rebalance_freq="M",
+        trade_eps=0.0,
+        rf_col="RF",
+        beta_neutral=True,
+    )
+
+    bt_base = engine.run_backtest(
+        preds,
+        ff,
+        ["Mkt_RF", "SMB", "HML", "UMD"],
+        cfg_port,
+        cfg_costs,
+        cfg_base,
+    )
+    bt_neutral = engine.run_backtest(
+        preds,
+        ff,
+        ["Mkt_RF", "SMB", "HML", "UMD"],
+        cfg_port,
+        cfg_costs,
+        cfg_neutral,
+    )
+
+    def _beta(series: pd.Series, market_series: pd.Series) -> float:
+        y = series.values
+        X = np.column_stack([market_series.values, np.ones_like(y)])
+        coef, *_ = np.linalg.lstsq(X, y, rcond=None)
+        return float(coef[0])
+
+    market_series = ff["Mkt_RF"].reindex(bt_base.index)
+    beta_base = _beta(bt_base["net_ret"], market_series)
+    beta_neutral = _beta(bt_neutral["net_ret"], market_series)
+
+    assert abs(beta_base) > 0.3
+    assert abs(beta_neutral) < 0.1

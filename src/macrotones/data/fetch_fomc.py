@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Iterator, Optional
 from urllib.parse import urljoin, urlparse
 
+import pandas as pd
+
 OUT = Path("data/raw/fomc")
 OUT.mkdir(parents=True, exist_ok=True)
 
@@ -426,6 +428,7 @@ def main() -> None:
 
     scanned_pages = 0
     kept_files = 0
+    fallback_dates = 0
     for cand in candidates:
         scanned_pages += 1
         try:
@@ -449,8 +452,16 @@ def main() -> None:
                 text[:2_500],
             )
             if not dt:
-                LOGGER.warning("Skip (no date): %s", cand.url)
-                continue
+                fallback_match = re.search(
+                    r"fomc_(\d{4}-\d{2}-\d{2})",
+                    Path(cand.url).name,
+                )
+                if fallback_match:
+                    dt = pd.to_datetime(fallback_match.group(1))
+                    fallback_dates += 1
+                else:
+                    LOGGER.warning("Skip (no date): %s", cand.url)
+                    continue
             dt = month_end(dt)
             filename = f"{dt:%Y-%m-%d}_{slug}.txt"
             out_path = ensure_unique_path(filename)
@@ -469,6 +480,7 @@ def main() -> None:
         kept_files,
         total_files,
     )
+    LOGGER.info("Date fallback applied to %d documents", fallback_dates)
     print(
         f"Scanned {scanned_pages} pages; kept {kept_files} new files; total files now: {total_files}"
     )

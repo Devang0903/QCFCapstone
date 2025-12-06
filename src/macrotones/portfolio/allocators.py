@@ -93,6 +93,7 @@ def postprocess_weights(
     prev_w: pd.Series | None,
     hist_returns: pd.DataFrame | None,
     cfg: Mapping[str, Any],
+    cov_override: pd.DataFrame | None = None,
 ) -> tuple[pd.Series, float]:
     w = w_raw.copy()
 
@@ -117,7 +118,10 @@ def postprocess_weights(
     # De-lever to vol target (no lever-up)
     target_ann = float(cfg.get("risk_target_ann", 0.0))
     if target_ann > 0.0:
-        cov = trailing_cov(hist_returns, window=36)
+        if cov_override is not None and not cov_override.empty:
+            cov = cov_override.reindex(index=w.index, columns=w.index).fillna(0.0)
+        else:
+            cov = trailing_cov(hist_returns, window=36)
         if cov is not None:
             vec = w.reindex(cov.columns).fillna(0.0).values
             sigma_m = float(np.sqrt(max(0.0, vec @ cov.values @ vec)))
@@ -133,6 +137,7 @@ def build_weights(
     hist_df: pd.DataFrame | None,
     cfg: Mapping[str, Any],
     prev_w: pd.Series | None = None,
+    risk_cov: pd.DataFrame | None = None,
 ) -> tuple[pd.Series, float, pd.Series]:
     long_only = bool(cfg.get("long_only", True))
     score = sharpe_score(pred_mu, hist_df, long_only=long_only, window=12)
@@ -164,5 +169,6 @@ def build_weights(
         prev_w,
         hist_subset,
         cfg,
+        cov_override=risk_cov,
     )
     return w, turnover, score

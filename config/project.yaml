@@ -4,6 +4,7 @@ project:
   end: "2025-08-31"
   rebalance: "M"
   rf_col: "RF"
+  benchmark: "SPY"
 
 data:
   fred_series: ["UNRATE", "CPIAUCSL", "INDPRO", "USREC", "DGS1", "DGS10"]

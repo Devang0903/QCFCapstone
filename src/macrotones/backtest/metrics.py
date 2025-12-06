@@ -3,19 +3,31 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-
-def ann_factor(ret_m: pd.Series) -> float:
-    return float(12 * ret_m.mean())
+MONTHS_PER_YEAR = 12
 
 
-def ann_vol(ret_m: pd.Series) -> float:
-    return float(np.sqrt(12) * ret_m.std(ddof=0))
+def _clean_series(ret: pd.Series) -> pd.Series:
+    return ret.astype(float).dropna()
 
 
-def sharpe(ret_m: pd.Series, rf_m: pd.Series | None = None) -> float:
-    er = ret_m if rf_m is None else ret_m - rf_m
-    s = er.mean() / er.std(ddof=0)
-    return float(np.sqrt(12) * s)
+def annualize_monthly(ret: pd.Series) -> tuple[float, float]:
+    clean = _clean_series(ret)
+    if clean.empty:
+        return float("nan"), float("nan")
+    ann_return = float((1 + clean).prod() ** (MONTHS_PER_YEAR / len(clean)) - 1)
+    ann_vol = float(clean.std(ddof=0) * np.sqrt(MONTHS_PER_YEAR))
+    return ann_return, ann_vol
+
+
+def sharpe_excess(ret_excess: pd.Series) -> float:
+    clean = _clean_series(ret_excess)
+    if clean.empty:
+        return float("nan")
+    sigma = float(clean.std(ddof=0))
+    if sigma <= 0 or not np.isfinite(sigma):
+        return float("nan")
+    excess_mean = float(clean.mean())
+    return float((excess_mean / sigma) * np.sqrt(MONTHS_PER_YEAR))
 
 
 def max_drawdown(ret_m: pd.Series) -> float:
@@ -25,10 +37,15 @@ def max_drawdown(ret_m: pd.Series) -> float:
     return float(dd.min())
 
 
-def summary(ret_m: pd.Series, rf_m: pd.Series | None = None) -> dict[str, float]:
+def summary(
+    ret_m: pd.Series,
+    ret_excess: pd.Series | None = None,
+) -> dict[str, float]:
+    ann_return, ann_volatility = annualize_monthly(ret_m)
+    excess = ret_m if ret_excess is None else ret_excess.reindex(ret_m.index)
     return {
-        "AnnRet": ann_factor(ret_m),
-        "AnnVol": ann_vol(ret_m),
-        "Sharpe_excess": sharpe(ret_m, rf_m),
+        "AnnRet": ann_return,
+        "AnnVol": ann_volatility,
+        "Sharpe_excess": sharpe_excess(excess),
         "MaxDD": max_drawdown(ret_m),
     }

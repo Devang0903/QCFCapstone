@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
@@ -74,6 +75,45 @@ def load_turnover(config_path: Path | str = DEFAULT_CONFIG) -> pd.DataFrame:
     return _load_parquet("turnover_rolling.parquet", config_path)
 
 
+def load_alpha_decomposition(
+    config_path: Path | str = DEFAULT_CONFIG,
+) -> pd.DataFrame:
+    return _load_parquet("alpha_decomposition.parquet", config_path)
+
+
+def load_tracking_error(
+    config_path: Path | str = DEFAULT_CONFIG,
+) -> pd.DataFrame:
+    return _load_parquet("tracking_error.parquet", config_path)
+
+
+def load_excess_market(
+    config_path: Path | str = DEFAULT_CONFIG,
+) -> pd.DataFrame:
+    return _load_parquet("excess_market.parquet", config_path)
+
+
+def load_drawdown_attribution(
+    config_path: Path | str = DEFAULT_CONFIG,
+) -> pd.DataFrame:
+    return _load_csv("drawdown_attribution.csv", config_path)
+
+
+def load_bootstrap_sharpe(
+    config_path: Path | str = DEFAULT_CONFIG,
+) -> dict[str, float]:
+    path = processed_path(config_path) / "bootstrap_sharpe.json"
+    if not path.exists():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_regime_information(
+    config_path: Path | str = DEFAULT_CONFIG,
+) -> pd.DataFrame:
+    return _load_csv("regime_information.csv", config_path, index_col="regime")
+
+
 def load_regime_summary(config_path: Path | str = DEFAULT_CONFIG) -> pd.DataFrame:
     path = processed_path(config_path) / "regime_summary.csv"
     return _cached_regime_summary(str(path), _stamp(path))
@@ -142,7 +182,7 @@ def load_market_series(
     backtest_path = base / "backtest.parquet"
     if backtest_path.exists():
         bt = pd.read_parquet(backtest_path)
-        for col in ["Mkt_RF", "market", "mkt_rf", "market_excess"]:
+        for col in ["benchmark_ret", "Mkt_RF", "market", "mkt_rf", "market_excess"]:
             if col in bt.columns:
                 return bt[col].reindex(index)
     cfg = _load_config(Path(config_path))

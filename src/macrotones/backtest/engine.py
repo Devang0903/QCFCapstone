@@ -1,38 +1,54 @@
 from __future__ import annotations
 
+import os
+import random
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
+from macrotones.backtest.config import BacktestConfig
+from macrotones.backtest.errors import BacktestError
+from macrotones.backtest.metrics import annualize_monthly, max_drawdown, sharpe_excess
+from macrotones.backtest.performance import generate_performance_artifacts
 from macrotones.backtest.utils import (
     apply_trade_threshold,
     compute_slippage,
     enforce_leverage_constraints,
     is_rebalance_date,
+    load_benchmark_series,
 )
 from macrotones.config.schema import ConfigModel, SlippageModel, load_config
+from macrotones.core.weights import blend_with_llm
 from macrotones.models.train import plot_ridge_coeffs, train_models
 from macrotones.portfolio.allocators import build_weights
+from macrotones.reports.logs import append_policy_log
+from macrotones.risk.model import risk_model
 from macrotones.utils.seed import DEFAULT_SEED, set_global_seed
 
 DEFAULT_CONFIG_PATH = Path("config/project.yaml")
 
 
-def ann_ret(x: pd.Series) -> float:
-    return float((1 + x).prod() ** (12 / len(x)) - 1)
-
-
-def ann_vol(x: pd.Series) -> float:
-    return float(x.std() * np.sqrt(12))
-
-
-def sharpe_excess(x: pd.Series, rf: pd.Series) -> float:
-    excess = x - rf
-    if excess.std() == 0 or np.isnan(excess.std()):
-        return np.nan
-    return float((excess.mean() / excess.std()) * np.sqrt(12))
+def _project_beta_neutral(
+    weights: pd.Series,
+    cov: pd.DataFrame | None,
+    market_col: str | None,
+) -> pd.Series:
+    if market_col is None or cov is None or market_col not in cov.columns:
+        return weights
+    aligned = cov.reindex(index=weights.index, columns=weights.index).fillna(0.0)
+    if market_col not in aligned.columns:
+        return weights
+    var_market = float(aligned.loc[market_col, market_col])
+    if var_market <= 1e-8 or not np.isfinite(var_market):
+        return weights
+    beta_vec = aligned[market_col] / var_market
+    beta_port = float((weights * beta_vec).sum())
+    norm = float((beta_vec**2).sum())
+    if norm <= 1e-8:
+        return weights
+    return weights - beta_vec * (beta_port / norm)
 
 
 def run_backtest(
@@ -41,47 +57,103 @@ def run_backtest(
     factors: list[str],
     cfg_port: dict[str, Any],
     cfg_costs: dict[str, Any],
-    rebalance_freq: str,
-    trade_eps: float,
-    borrow_cap: float | None,
-    floor_cash: float | None,
-    rf_col: str,
+    bt_cfg: BacktestConfig,
+    log_policy_path: Path | None = None,
 ) -> pd.DataFrame:
     idx = preds.index
     prev_w = pd.Series(0.0, index=factors)
     rows: list[dict[str, Any]] = []
+    market_factor = "Mkt_RF" if "Mkt_RF" in factors else None
+    try:
+        benchmark_series = load_benchmark_series(bt_cfg.benchmark, ff, idx)
+        if not benchmark_series.index.equals(pd.Index(idx)):
+            raise ValueError("misaligned benchmark index")
+    except Exception as exc:  # pragma: no cover - defensive guard
+        raise BacktestError("Benchmark data missing date alignment") from exc
 
     for t in idx:
-        hist_slice_full = ff.loc[:t].dropna()
-        hist_slice = hist_slice_full[factors] if len(hist_slice_full) > 0 else None
+        factor_hist = ff.loc[:t, factors].dropna()
+        hist_slice = factor_hist if len(factor_hist) > 0 else None
+        risk_cov = (
+            risk_model(factor_hist, halflife=bt_cfg.risk_halflife)
+            if len(factor_hist) > 1
+            else None
+        )
 
         mu = preds.loc[t, factors]
-        w, _turnover, score = build_weights(mu, hist_slice, cfg_port, prev_w=prev_w)
-        w_series = pd.Series(w).reindex(factors).fillna(0.0)
+        w, _turnover, score = build_weights(
+            mu,
+            hist_slice,
+            cfg_port,
+            prev_w=prev_w,
+            risk_cov=risk_cov,
+        )
+        w_ridge_series = pd.Series(w).reindex(factors).fillna(0.0)
+        try:
+            hybrid = blend_with_llm(
+                date=t,
+                w_ridge=w_ridge_series,
+                beta_neutral=bt_cfg.beta_neutral,
+                risk_cov=risk_cov,
+                market_factor=market_factor,
+            )
+            w_series = hybrid.w_final.reindex(factors).fillna(0.0)
+            if log_policy_path is not None:
+                append_policy_log(hybrid, log_policy_path)
+        except Exception:
+            w_series = w_ridge_series
 
-        if not is_rebalance_date(t, rebalance_freq):
+        if not is_rebalance_date(t, bt_cfg.rebalance_freq):
             adj_w = prev_w.copy()
             delta = adj_w - prev_w
             traded = False
         else:
-            adj_w, delta, traded = apply_trade_threshold(w_series, prev_w, trade_eps)
-            adj_w = enforce_leverage_constraints(adj_w, borrow_cap, floor_cash)
+            adj_w, delta, traded = apply_trade_threshold(
+                w_series, prev_w, bt_cfg.trade_eps
+            )
+            adj_w = enforce_leverage_constraints(
+                adj_w, bt_cfg.borrow_cap, bt_cfg.floor_cash
+            )
             delta = adj_w - prev_w
+            if bt_cfg.beta_neutral and market_factor:
+                adj_w = _project_beta_neutral(adj_w, risk_cov, market_factor)
+                adj_w = enforce_leverage_constraints(
+                    adj_w, bt_cfg.borrow_cap, bt_cfg.floor_cash
+                )
+                delta = adj_w - prev_w
 
         r = ff.loc[t, factors]
-        rf = float(ff.loc[t, rf_col]) if rf_col in ff.columns else 0.0
-        port_gross = rf + float((adj_w * r).sum())
+        rf_raw = float(ff.loc[t, bt_cfg.rf_col]) if bt_cfg.rf_col in ff.columns else 0.0
+        rf_monthly = rf_raw / 1200.0
+        port_gross = rf_monthly + float((adj_w * r).sum())
         slippage = compute_slippage(cfg_costs, delta, hist_slice)
-        net_ret = port_gross - slippage
+        try:
+            turnover = float(np.abs(delta).sum())
+            if turnover < -1e-9:
+                raise ValueError("negative turnover")
+        except Exception as exc:  # pragma: no cover - defensive guard
+            raise BacktestError("Negative turnover detected") from exc
+        transaction_cost = slippage + turnover * bt_cfg.cost_bps * 1e-4
+        pnl_gross = port_gross
+        pnl_net = pnl_gross - transaction_cost
+        net_excess = pnl_net - rf_monthly
+        benchmark_ret = (
+            float(benchmark_series.loc[t]) if t in benchmark_series.index else 0.0
+        )
 
         rows.append(
             {
                 "date": t,
-                "rf": rf,
-                "gross_ret": port_gross,
+                "rf": rf_monthly,
+                "gross_ret": pnl_gross,
                 "slippage": slippage,
-                "net_ret": net_ret,
-                "turnover": float(np.abs(delta).sum()),
+                "transaction_cost": transaction_cost,
+                "pnl_gross": pnl_gross,
+                "pnl_net": pnl_net,
+                "net_ret": pnl_net,
+                "net_excess": net_excess,
+                "benchmark_ret": benchmark_ret,
+                "turnover": turnover,
                 "trade_mask": bool(traded and (delta.abs() > 0).any()),
                 **{f"ret_{f}": float(r[f]) for f in factors},
                 **{f"w_{f}": float(adj_w.get(f, 0.0)) for f in factors},
@@ -132,11 +204,7 @@ def factor_ablation(
     factors: list[str],
     cfg_port: dict[str, Any],
     cfg_costs: dict[str, Any],
-    rebalance_freq: str,
-    trade_eps: float,
-    borrow_cap: float | None,
-    floor_cash: float | None,
-    rf_col: str,
+    bt_cfg: BacktestConfig,
     base_sharpe: float,
     base_ic: dict[str, float],
 ) -> None:
@@ -153,13 +221,9 @@ def factor_ablation(
             factors,
             cfg_port,
             cfg_costs,
-            rebalance_freq,
-            trade_eps,
-            borrow_cap,
-            floor_cash,
-            rf_col,
+            bt_cfg,
         )
-        perm_sharpe = sharpe_excess(perm_bt["net_ret"], perm_bt["rf"])
+        perm_sharpe = sharpe_excess(perm_bt["net_excess"])
         perm_ic = compute_ic(perm_preds, ff, factor)
         summaries.append(
             {
@@ -189,11 +253,7 @@ def perform_hyperparam_sweep(
     factors: list[str],
     cfg_port: dict[str, Any],
     cfg_costs: dict[str, Any],
-    rebalance_freq: str,
-    trade_eps: float,
-    borrow_cap: float | None,
-    floor_cash: float | None,
-    rf_col: str,
+    bt_cfg: BacktestConfig,
 ) -> None:
     alpha_grid = config.model.ridge_alpha_grid or [0.5, 1.0, 3.0, 5.0]
     temp_grid = config.portfolio.temperature_grid or [0.3, 0.5, 1.0]
@@ -208,7 +268,7 @@ def perform_hyperparam_sweep(
             config_path=config_path,
         )
         preds = preds.reindex(ff.index)
-        preds = preds[[*factors, rf_col]].dropna()
+        preds = preds[[*factors, bt_cfg.rf_col]].dropna()
 
         for temp in temp_grid:
             port_cfg = dict(cfg_port)
@@ -220,21 +280,11 @@ def perform_hyperparam_sweep(
                 factors,
                 port_cfg,
                 cfg_costs,
-                rebalance_freq,
-                trade_eps,
-                borrow_cap,
-                floor_cash,
-                rf_col,
+                bt_cfg,
             )
-            sharpe = sharpe_excess(bt["net_ret"], bt["rf"])
-            ann_return = ann_ret(bt["net_ret"])
-            ann_sigma = ann_vol(bt["net_ret"])
-            mdd = (
-                (bt["net_ret"] + 1)
-                .cumprod()
-                .div((bt["net_ret"] + 1).cumprod().cummax())
-                - 1
-            ).min()
+            sharpe = sharpe_excess(bt["net_excess"])
+            ann_return, ann_sigma = annualize_monthly(bt["net_ret"])
+            mdd = max_drawdown(bt["net_ret"])
 
             results.append(
                 {
@@ -290,11 +340,7 @@ def main(config_path: str | Path = DEFAULT_CONFIG_PATH) -> None:
 
     cfg_port = config.portfolio.model_dump(by_alias=True)
     cfg_costs = normalize_costs(config.costs.model_dump(by_alias=True))
-    rebalance_freq = config.project.rebalance
-    trade_eps = float(cfg_port.get("trade_threshold", 0.0))
-    borrow_cap = cfg_port.get("borrow_cap")
-    floor_cash = cfg_port.get("floor_cash")
-    rf_col = config.project.rf_col
+    bt_cfg = BacktestConfig.from_model(config)
 
     base_bt = run_backtest(
         preds,
@@ -302,19 +348,17 @@ def main(config_path: str | Path = DEFAULT_CONFIG_PATH) -> None:
         factors,
         cfg_port,
         cfg_costs,
-        rebalance_freq,
-        trade_eps,
-        borrow_cap,
-        floor_cash,
-        rf_col,
+        bt_cfg,
+        log_policy_path=processed_dir / "llm_policy_log.csv",
     )
     base_path = processed_dir / "backtest.parquet"
     base_bt.to_parquet(base_path)
     print(f"Saved backtest results -> {base_path}")
 
     save_turnover_rolling(processed_dir, base_bt)
+    generate_performance_artifacts(base_bt, ff, processed_dir, config)
 
-    base_sharpe = sharpe_excess(base_bt["net_ret"], base_bt["rf"])
+    base_sharpe = sharpe_excess(base_bt["net_excess"])
     base_ic = {factor: compute_ic(preds, ff, factor) for factor in factors}
     factor_ablation(
         processed_dir,
@@ -323,11 +367,7 @@ def main(config_path: str | Path = DEFAULT_CONFIG_PATH) -> None:
         factors,
         cfg_port,
         cfg_costs,
-        rebalance_freq,
-        trade_eps,
-        borrow_cap,
-        floor_cash,
-        rf_col,
+        bt_cfg,
         base_sharpe,
         base_ic,
     )
@@ -340,22 +380,12 @@ def main(config_path: str | Path = DEFAULT_CONFIG_PATH) -> None:
         factors,
         cfg_port,
         cfg_costs,
-        rebalance_freq,
-        trade_eps,
-        borrow_cap,
-        floor_cash,
-        rf_col,
+        bt_cfg,
     )
 
-    ann_return = ann_ret(base_bt["net_ret"])
-    ann_sigma = ann_vol(base_bt["net_ret"])
+    ann_return, ann_sigma = annualize_monthly(base_bt["net_ret"])
     sharpe = base_sharpe
-    mdd = (
-        (base_bt["net_ret"] + 1)
-        .cumprod()
-        .div((base_bt["net_ret"] + 1).cumprod().cummax())
-        - 1
-    ).min()
+    mdd = max_drawdown(base_bt["net_ret"])
 
     print(f"  AnnRet: {ann_return:0.4f}")
     print(f"  AnnVol: {ann_sigma:0.4f}")
@@ -365,3 +395,7 @@ def main(config_path: str | Path = DEFAULT_CONFIG_PATH) -> None:
 
 if __name__ == "__main__":
     main()
+SEED = 42
+np.random.seed(SEED)
+random.seed(SEED)
+os.environ["PYTHONHASHSEED"] = str(SEED)

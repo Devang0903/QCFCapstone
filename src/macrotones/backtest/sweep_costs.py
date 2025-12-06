@@ -4,10 +4,14 @@ import argparse
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import pandas as pd
 import yaml
 
+from macrotones.backtest.metrics import (
+    annualize_monthly,
+    max_drawdown,
+    sharpe_excess,
+)
 from macrotones.backtest.utils import (
     apply_trade_threshold,
     compute_slippage,
@@ -17,25 +21,6 @@ from macrotones.backtest.utils import (
 from macrotones.config.schema import SlippageModel
 from macrotones.portfolio.allocators import build_weights
 from macrotones.utils.seed import DEFAULT_SEED, set_global_seed
-
-
-def ann_ret(x: pd.Series) -> float:
-    return float((1 + x).prod() ** (12 / len(x)) - 1)
-
-
-def ann_vol(x: pd.Series) -> float:
-    return float(x.std() * np.sqrt(12))
-
-
-def sharpe_excess(x: pd.Series, rf: pd.Series) -> float:
-    excess = x - rf
-    if excess.std() == 0 or np.isnan(excess.std()):
-        return np.nan
-    return float((excess.mean() / excess.std()) * np.sqrt(12))
-
-
-def max_dd(x: pd.Series) -> float:
-    return float(((1 + x).cumprod().div((1 + x).cumprod().cummax()) - 1).min())
 
 
 def parse_grid(raw: str) -> list[float]:
@@ -144,7 +129,8 @@ def main() -> None:
 
             mu = preds.loc[t, factors]
             r = ff.loc[t, factors]
-            rf = float(ff.loc[t, "RF"]) if "RF" in ff.columns else 0.0
+            rf_raw = float(ff.loc[t, "RF"]) if "RF" in ff.columns else 0.0
+            rf_monthly = rf_raw / 1200.0
 
             w, _turnover, _score = build_weights(
                 mu, hist_slice, cfg_port, prev_w=prev_w
@@ -159,29 +145,27 @@ def main() -> None:
                 adj_w = enforce_leverage_constraints(adj_w, borrow_cap, floor_cash)
                 delta = adj_w - prev_w
 
-            port_gross = rf + float((adj_w * r).sum())
+            port_gross = rf_monthly + float((adj_w * r).sum())
             slip = compute_slippage(costs_cfg, delta, hist_slice)
             net_returns.append(port_gross - slip)
             prev_w = adj_w
 
         port_series = pd.Series(net_returns, index=preds.index)
-        rf_series = (
-            ff["RF"].reindex(preds.index)
-            if "RF" in ff.columns
-            else pd.Series(0.0, index=preds.index)
-        )
+        if "RF" in ff.columns:
+            rf_series = ff["RF"].reindex(preds.index).fillna(0.0) / 1200.0
+        else:
+            rf_series = pd.Series(0.0, index=preds.index)
 
-        ar = ann_ret(port_series)
-        av = ann_vol(port_series)
-        shr = sharpe_excess(port_series, rf_series)
-        dd = max_dd(port_series)
+        ann_return, ann_volatility = annualize_monthly(port_series)
+        shr = sharpe_excess(port_series - rf_series)
+        dd = max_drawdown(port_series)
 
         results.append(
             {
                 "model": model.value,
                 "parameter": param,
-                "ann_ret": ar,
-                "ann_vol": av,
+                "ann_ret": ann_return,
+                "ann_vol": ann_volatility,
                 "sharpe_excess": shr,
                 "max_dd": dd,
             }
@@ -189,7 +173,7 @@ def main() -> None:
 
         print(
             f"Model {model.value:7s} param {param:6.2f}: "
-            f"Sharpe {shr:.3f}, Return {ar:.3f}, Vol {av:.3f}"
+            f"Sharpe {shr:.3f}, Return {ann_return:.3f}, Vol {ann_volatility:.3f}"
         )
 
     # Save results

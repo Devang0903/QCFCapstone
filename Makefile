@@ -1,13 +1,21 @@
 export PYTHONPATH := src
 
-.PHONY: all data nlp nlp_full features train backtest report clean fetch_fred fetch_ff fetch_fomc diag walkforward costs sample_data ui quickstart run_all test lint fmt type ci audit
+.PHONY: all data nlp nlp_full features train backtest report clean fetch_fred fetch_ff fetch_fomc diag diagnostics_alpha walkforward costs sample_data ui quickstart run_all test lint fmt type ci audit
 
-all: data nlp features train backtest report
+all:
+	@$(MAKE) data
+	@$(MAKE) nlp
+	@$(MAKE) features
+	@$(MAKE) train
+	@$(MAKE) backtest
+	@$(MAKE) report
 
 data: fetch_fred fetch_ff fetch_fomc
 
 fetch_fred:
-	@if [ ! -f data/raw/fred_monthly.parquet ]; then \
+	@if [ "$(FAST)" = "1" ]; then \
+		echo "FAST=1 -> skipping FRED fetch (using cached parquet)."; \
+	elif [ ! -f data/raw/fred_monthly.parquet ]; then \
 		echo "Fetching FRED data..."; \
 		uv run python -m macrotones.data.fetch_fred; \
 	else \
@@ -15,13 +23,25 @@ fetch_fred:
 	fi
 
 fetch_ff:
-	uv run python -m macrotones.data.fetch_ff
+	@if [ "$(FAST)" = "1" ]; then \
+		echo "FAST=1 -> skipping FF download (using cached parquet)."; \
+	else \
+		uv run python -m macrotones.data.fetch_ff; \
+	fi
 
 fetch_fomc:
-	uv run python -m macrotones.data.fetch_fomc
+	@if [ "$(FAST)" = "1" ]; then \
+		echo "FAST=1 -> skipping FOMC crawl."; \
+	else \
+		uv run python -m macrotones.data.fetch_fomc; \
+	fi
 
 nlp:
-	uv run python -m macrotones.nlp.finbert_scoring
+	@if [ "$(RUN_NLP)" = "0" ]; then \
+		echo "RUN_NLP=0 -> skipping FinBERT scoring."; \
+	else \
+		uv run python -m macrotones.nlp.finbert_scoring; \
+	fi
 
 nlp_full:
 	uv run python -m macrotones.data.fetch_fomc
@@ -41,8 +61,26 @@ report:
 	uv run python -m macrotones.backtest.report_regime || true
 	uv run python -m macrotones.backtest.diagnostics
 
+ppt:
+	uv run python scripts/make_tearsheet_pptx.py
+
+pdf:
+	uv run python -m macrotones.utils.html_to_pdf
+
+release:
+	@echo "MacroTone v3.0.0 — $(shell date)"
+	uv run pytest -q
+	uv run make quickstart
+	uv run make ppt
+	uv run make pdf
+	@if [ -f ui/screenshots/dataqa.png ]; then cp ui/screenshots/dataqa.png docs/ui/v3_dataqa.png; fi
+	@echo "Artifacts ready under docs/ui and data/processed/"
+
 diag:
 	uv run python -m macrotones.backtest.diagnostics
+
+diagnostics_alpha:
+	uv run python -m macrotones.backtest.diagnostics_alpha
 
 walkforward:
 	uv run python -m macrotones.backtest.walkforward --train_years 10 --test_years 3 --step_years 3
