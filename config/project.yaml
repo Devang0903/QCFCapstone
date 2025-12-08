@@ -22,14 +22,14 @@ costs:
   bps_per_turnover: 10
 
 portfolio:
-  allocator: "softmax"     # "softmax" | "topk" | "sharpe"
-  long_only: true
-  k_top: 2                 # used by topk / optional for softmax
-  temperature: 0.5         # softmax concentration (lower = spikier)
-  hold_cash_threshold: 0.05  # if max |score| < τ → go to cash
-  smooth_lambda: 0.5       # weight smoothing: w = (1-λ)w_raw + λ w_{t-1}
-  risk_target_ann: 0.10    # annual vol target; only de-levers (no leverage up)
-  weight_cap: 0.6          # per-factor cap after smoothing; renormalize if needed
+  allocator: "topk"        # Changed from "softmax" to "topk" for higher conviction
+  long_only: true          # Keeping Long-Only for ETF realism (shorts require margin/inverse ETFs)
+  k_top: 2                 # Focus on the top 2 best-performing factors
+  temperature: 0.5         # (Ignored by topk)
+  hold_cash_threshold: 0.0 # Reduce cash drag (invest fully unless signal is terrible)
+  smooth_lambda: 0.2       # Reduced from 0.5 to 0.2 for faster reaction to regime shifts
+  risk_target_ann: 0.15    # Increased from 0.10 to 0.15 to match Market (SPY) volatility level
+  weight_cap: 1.0          # Allow full conviction in top ideas
   cost_bps: 8              # per-month trading cost, applied to L1 turnover
 
 lags:

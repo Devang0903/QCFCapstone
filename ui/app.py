@@ -112,45 +112,36 @@ def _config_picker() -> Path:
 
 def _sidebar_controls(cfg: ConfigModel | None = None) -> dict[str, object]:
     with st.sidebar:
-        fast_mode = st.toggle("Fast mode (skip FinBERT history)", value=False)
-        st.markdown("[🧪 Data QA Tab](#data-qa)", unsafe_allow_html=True)
         theme = st.radio("Theme", ["Dark", "Light"], index=0, horizontal=True)
         configure_plotly(theme)
-        with st.expander("Configuration", expanded=True):
-            if st.button("Clear Simulator Cache"):
-                import shutil
+        
+        st.divider()
+        st.header("Visual Settings")
+        
+        sharpe_default = 1.0
+        lambda_cfg = getattr(cfg.portfolio, "smooth_lambda", None) if cfg else None
+        lambda_default = float(lambda_cfg) if lambda_cfg is not None else 0.5
+        alpha_cfg = getattr(cfg.model, "ridge_alpha", None) if cfg else None
+        alpha_default = float(alpha_cfg) if alpha_cfg is not None else 1.0
+        
+        sharpe_target = st.slider("Target Sharpe Line", 0.0, 3.0, sharpe_default, 0.1)
+        
+        lambda_prior = st.slider("LLM Blend (λ)", 0.0, 1.0, lambda_default, 0.05)
+        
+        alpha_override = st.slider("Ridge Penalty (α)", 0.1, 5.0, alpha_default, 0.1)
+        
+        cost_bps = float(cfg.portfolio.cost_bps) if cfg else 10.0
+        benchmark = cfg.project.benchmark if cfg else "SPY"
 
+        with st.expander("Advanced Settings"):
+            if st.button("Clear Cache & Reload"):
+                import shutil
                 shutil.rmtree(".cache", ignore_errors=True)
-                st.toast("Cache cleared.")
-            sharpe_default = 1.0
-            lambda_cfg = getattr(cfg.portfolio, "smooth_lambda", None) if cfg else None
-            lambda_default = float(lambda_cfg) if lambda_cfg is not None else 0.5
-            alpha_cfg = getattr(cfg.model, "ridge_alpha", None) if cfg else None
-            alpha_default = float(alpha_cfg) if alpha_cfg is not None else 1.0
-            sharpe_target = st.slider("Sharpe Target", 0.0, 3.0, sharpe_default, 0.1)
-            st.help("Sets the horizontal reference line on rolling Sharpe charts.")
-            lambda_prior = st.slider("λ Blend", 0.0, 1.0, lambda_default, 0.05)
-            st.help("Controls the illustrative LLM blend shown alongside λ history.")
-            alpha_override = st.slider("α (Ridge)", 0.1, 5.0, alpha_default, 0.1)
-            st.help("Highlights the ridge α selection on the hyperparameter sweep.")
-            cost_bps = float(cfg.portfolio.cost_bps) if cfg else 10.0
-            benchmark = cfg.project.benchmark if cfg else "SPY"
-            state = {"cost_bps": cost_bps, "benchmark": benchmark, "theme": theme}
-            encoded = base64.b64encode(json.dumps(state).encode("utf-8")).decode("utf-8")
-            st.text_input("Permalink", f"?s={encoded}")
-        with st.expander("How to Use", expanded=False):
-            st.markdown(
-                "Run `make quickstart` to regenerate features and reports.\n\n"
-                "Explore tabs for diagnostics, use the **Simulator** to test macro/NLP "
-                "counterfactuals, and download the HTML report for reproducibility."
-            )
-        st.caption(f"MacroTone v{__version__} • {__release_date__}")
-    if fast_mode:
-        st.sidebar.info(
-            "Fast mode trims NLP history and assumes cached FinBERT scores."
-        )
+                st.cache_data.clear()
+                st.toast("Data cache cleared. Please refresh.")
+
     return {
-        "fast_mode": fast_mode,
+        "fast_mode": False,
         "theme": theme,
         "sharpe_target": sharpe_target,
         "lambda_prior": lambda_prior,
@@ -161,6 +152,86 @@ def _sidebar_controls(cfg: ConfigModel | None = None) -> dict[str, object]:
 
 with st.sidebar:
     st.caption(f"MacroTone v{__version__} • {__release_date__}")
+
+
+def strategy_docs_page() -> None:
+    st.markdown("# 📘 Project Documentation: MacroTone Strategy")
+    
+    st.markdown("### 1. Executive Summary")
+    st.write(
+        """
+        **MacroTone** is a regime-aware, multi-factor asset allocation strategy designed to outperform 
+        the market by dynamically rotating factor exposures based on macroeconomic conditions and 
+        central bank sentiment. 
+        
+        Traditional factor strategies (like static Value or Momentum) often suffer deep drawdowns during regime 
+        shifts (e.g., inflation shocks or recessions). This project solves that by using **Machine Learning** 
+        and **Natural Language Processing (NLP)** to predict which factors will perform best in the *next* month.
+        """
+    )
+    
+    st.divider()
+    
+    col1, col2 = st.columns(2, gap="large")
+    
+    with col1:
+        st.markdown("### 2. Methodology & Architecture")
+        st.info("**Core Hypothesis**: Different factors outperform in different economic regimes.")
+        
+        st.markdown("#### 🧠 Data Intelligence Layer")
+        st.markdown(
+            """
+            *   **Macroeconomic Data**: We aggregate key indicators (GDP, CPI, Unemployment, Yield Curve) from FRED. 
+                Using **PCA (Principal Component Analysis)**, we distill these into a single *Macro Regime Index (MRI)*.
+            *   **NLP & Sentiment**: We crawl **FOMC Minutes & Press Conferences** and analyze them using **FinBERT** 
+                (a financial LLM). This captures the Fed's "Tone" (Hawkish vs. Dovish) *before* it shows up in laggy economic data.
+            """
+        )
+
+        st.markdown("#### 🤖 Predictive Engine")
+        st.markdown(
+            """
+            *   **Feature Engineering**: We combine Macro States, NLP Scores, and Technical Trends (Momentum).
+            *   **Models**: We use an ensemble of **Ridge Regression** and **XGBoost** to forecast the 
+                *Forward 1-Month Return* of each investment factor.
+            *   **Walk-Forward Validation**: The model is retrained on expanding windows (Expanding Window Cross-Validation) 
+                to prevent look-ahead bias.
+            """
+        )
+
+    with col2:
+        st.markdown("### 3. Investment Universe & ETFs")
+        st.write("We test the strategy on two levels to ensure robustness:")
+        
+        st.markdown("#### 🅰️ Theoretical Level (Fama-French)")
+        st.markdown(
+            "Uses academic factor data (Kenneth French Data Library) to validate the pure alpha of the algorithm "
+            "without transaction cost noise."
+        )
+        
+        st.markdown("#### 🅱️ Practical Level (Tradeable ETFs)")
+        st.markdown("Implements the same signals using real-world, tradeable ETFs to account for liquidity and fees.")
+        
+        etf_data = {
+            "Factor": ["Value", "Size", "Momentum", "Quality", "Low Volatility"],
+            "Ticker": ["VTV", "IJR", "MTUM", "QUAL", "USMV"],
+            "Description": ["Vanguard Value", "iShares Core S&P Small-Cap", "iShares MSCI USA Momentum", "iShares MSCI USA Quality", "iShares Min Volatility"]
+        }
+        st.table(pd.DataFrame(etf_data))
+        
+        st.markdown("#### 🔄 Portfolio Construction")
+        st.markdown(
+            """
+            *   **Softmax Allocation**: We convert predicted scores into portfolio weights using a softmax function 
+                (higher conviction = higher weight).
+            *   **Risk Control**: 
+                *   *Volatility Targeting*: De-leverages when market vol is high.
+                *   *Turnover Constraints*: Penalizes excessive trading to minimize transaction costs (estimated at 10bps).
+            """
+        )
+
+    st.divider()
+    st.caption("Developed for Advanced AI in Finance Capstone • 2025")
 
 
 def load_llm_policy_log(config_path: Path) -> pd.DataFrame:
@@ -190,7 +261,20 @@ def load_nlp_scores() -> pd.DataFrame:
     if "doc_month" in df.columns:
         df = df.rename_axis("doc_month").reset_index().set_index("doc_month")
     df.index = pd.to_datetime(df.index)
+    df.index = pd.to_datetime(df.index)
     return df.sort_index()
+
+
+def load_etf_backtest(config_path: Path) -> pd.DataFrame:
+    path = loader.processed_path(config_path) / "backtest_etfs.parquet"
+    if not path.exists():
+        return pd.DataFrame()
+    df = pd.read_parquet(path)
+    df.index = pd.to_datetime(df.index)
+    return df.sort_index()
+
+
+
 
 
 def _load_all(config_path: Path) -> dict[str, pd.DataFrame | Path | dict | ConfigModel]:
@@ -212,9 +296,11 @@ def _load_all(config_path: Path) -> dict[str, pd.DataFrame | Path | dict | Confi
     llm_log = load_llm_policy_log(config_path)
     macro_panel = load_macro_panel(config_path)
     nlp_scores = load_nlp_scores()
+    backtest_etf = load_etf_backtest(config_path)
     return {
         "cfg": cfg,
         "backtest": backtest,
+        "backtest_etf": backtest_etf,
         "ic_summary": ic_summary,
         "ic_rolling": ic_rolling,
         "ablation": ablation,
@@ -269,6 +355,7 @@ def _latest_llm_weights(
 
 @st.cache_data(show_spinner=False)
 def get_data(config_path: str) -> dict:
+    # Adding comment to force cache invalidation
     return _load_all(Path(config_path))
 
 
@@ -319,6 +406,7 @@ def overview_page(
     cfg: ConfigModel,
     config_path: Path,
     settings: dict[str, object],
+    bt_etf: pd.DataFrame | None = None,
 ) -> None:
     if bt.empty:
         st.warning("Backtest results are not available for this configuration.")
@@ -361,6 +449,34 @@ def overview_page(
         with col:
             kpi_card(label, value, suffix=suffix)
 
+    if bt_etf is not None and not bt_etf.empty:
+        st.markdown("### ETF Strategy Performance")
+        metrics_etf = compute_metrics(bt_etf, cfg)
+        net_etf, rf_etf = loader.get_return_series(bt_etf, cfg)
+        # Recalculate alpha for ETF vs Market
+        cum_etf = (1 + net_etf.reindex(cum.index).fillna(0.0)).cumprod()
+        alpha_etf = float(cum_etf.iloc[-1] - market_equity.reindex(cum.index).iloc[-1])
+        etf_turnover = bt_etf.get("turnover")
+        avg_etf_turnover = float(etf_turnover.mean()) if etf_turnover is not None else float("nan")
+
+        st.markdown(
+            f"Sharpe {_fmt_value(metrics_etf.get('Sharpe (Excess)'))} with annual return "
+            f"{_fmt_value(metrics_etf.get('Annual Return'), pct=True)}. "
+            f"Alpha vs Market: {_fmt_value(alpha_etf, pct=True)}."
+        )
+
+        kpi_defs_etf = [
+            ("Annual Return", metrics_etf.get("Annual Return"), "%"),
+            ("Annual Volatility", metrics_etf.get("Annual Volatility"), "%"),
+            ("Sharpe", metrics_etf.get("Sharpe (Excess)"), ""),
+            ("Max Drawdown", metrics_etf.get("Max Drawdown"), "%"),
+            ("Cumulative Return", metrics_etf.get("Cumulative Return"), "%"),
+        ]
+        cols_etf = st.columns(len(kpi_defs_etf), gap="large")
+        for col, (label, value, suffix) in zip(cols_etf, kpi_defs_etf, strict=False):
+            with col:
+                kpi_card(label, value, suffix=suffix)
+
     eq_fig = go.Figure()
     eq_fig.add_trace(
         go.Scatter(
@@ -378,6 +494,20 @@ def overview_page(
             line={"color": "#fbbf24", "width": 2, "dash": "dash"},
         )
     )
+    
+    # Optional ETF Comparison
+    if bt_etf is not None and not bt_etf.empty:
+        net_etf, rf_etf = loader.get_return_series(bt_etf, cfg)
+        cum_etf = (1 + net_etf.reindex(cum.index).fillna(0.0)).cumprod()
+        eq_fig.add_trace(
+            go.Scatter(
+                x=cum_etf.index,
+                y=cum_etf.values,
+                name="ETF Strategy (Tradeable)",
+                line={"color": "#10b981", "width": 2, "dash": "dot"},
+            )
+        )
+
     eq_fig.update_layout(title="Equity Curve")
     show_plotly(eq_fig)
     render_png_download(eq_fig, "macrotones_equity.png")
@@ -912,23 +1042,35 @@ def main() -> None:
 
     tabs = st.tabs(
         [
-            "Overview",
-            "Signals & Weights",
-            "Diagnostics",
-            "Macro & NLP",
-            "Tearsheet",
-            "Data QA",
-            "Simulator",
+            "📘 Project Documentation",
+            "Executive Summary",
+            "Strategy Analysis",
+            "Macro & NLP Intelligence",
+            "Model Diagnostics",
+            "Scenario Simulator",
         ]
     )
 
     with tabs[0]:
-        overview_page(bt, cfg, config_path, settings)
+        strategy_docs_page()
 
     with tabs[1]:
-        signals_page(bt, data["turnover"])
+        overview_page(bt, cfg, config_path, settings, data.get("backtest_etf"))
 
     with tabs[2]:
+        signals_page(bt, data["turnover"])
+
+    with tabs[3]:
+        macro_nlp_page(
+            config_path,
+            data["macro_panel"],
+            data["llm_log"],
+            data["nlp_scores"],
+            fast_mode=settings["fast_mode"],
+            lambda_target=float(settings.get("lambda_prior", 0.0)),
+        )
+
+    with tabs[4]:
         diagnostics_tab.render(
             data["ic_summary"],
             data["ic_rolling"],
@@ -947,24 +1089,7 @@ def main() -> None:
         )
         render_report_download(key="report_diagnostics")
 
-    with tabs[3]:
-        macro_nlp_page(
-            config_path,
-            data["macro_panel"],
-            data["llm_log"],
-            data["nlp_scores"],
-            fast_mode=settings["fast_mode"],
-            lambda_target=float(settings.get("lambda_prior", 0.0)),
-        )
-
-    with tabs[4]:
-        tearsheet_page(bt, cfg, data["images"], float(settings.get("sharpe_target", 0.0)))
-
     with tabs[5]:
-        st.markdown("<span id='data-qa-tab'></span>", unsafe_allow_html=True)
-        dataqa_tab.render(data["macro_panel"])
-
-    with tabs[6]:
         simulator_tab.render(
             baseline_macro,
             baseline_nlp,
