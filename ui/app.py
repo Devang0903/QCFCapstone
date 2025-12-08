@@ -116,19 +116,15 @@ def _sidebar_controls(cfg: ConfigModel | None = None) -> dict[str, object]:
         configure_plotly(theme)
         
         st.divider()
-        st.header("Visual Settings")
+        st.divider()
+        # Visual settings removed for formal presentation
+        sharpe_target = 1.0
         
-        sharpe_default = 1.0
         lambda_cfg = getattr(cfg.portfolio, "smooth_lambda", None) if cfg else None
-        lambda_default = float(lambda_cfg) if lambda_cfg is not None else 0.5
+        lambda_prior = float(lambda_cfg) if lambda_cfg is not None else 0.5
+        
         alpha_cfg = getattr(cfg.model, "ridge_alpha", None) if cfg else None
-        alpha_default = float(alpha_cfg) if alpha_cfg is not None else 1.0
-        
-        sharpe_target = st.slider("Target Sharpe Line", 0.0, 3.0, sharpe_default, 0.1)
-        
-        lambda_prior = st.slider("LLM Blend (λ)", 0.0, 1.0, lambda_default, 0.05)
-        
-        alpha_override = st.slider("Ridge Penalty (α)", 0.1, 5.0, alpha_default, 0.1)
+        alpha_override = float(alpha_cfg) if alpha_cfg is not None else 1.0
         
         cost_bps = float(cfg.portfolio.cost_bps) if cfg else 10.0
         benchmark = cfg.project.benchmark if cfg else "SPY"
@@ -156,61 +152,49 @@ with st.sidebar:
 
 def strategy_docs_page() -> None:
     st.markdown("# 📘 Project Documentation: MacroTone Strategy")
-    
     st.markdown("### 1. Executive Summary")
     st.write(
         """
-        **MacroTone** is a regime-aware, multi-factor asset allocation strategy designed to outperform 
-        the market by dynamically rotating factor exposures based on macroeconomic conditions and 
-        central bank sentiment. 
-        
-        Traditional factor strategies (like static Value or Momentum) often suffer deep drawdowns during regime 
-        shifts (e.g., inflation shocks or recessions). This project solves that by using **Machine Learning** 
-        and **Natural Language Processing (NLP)** to predict which factors will perform best in the *next* month.
+        **MacroTone** is a next-generation asset allocation framework developed for the Advanced AI in Finance Capstone. 
+        It integrates **Macroeconomic Regime Detection** with **Natural Language Processing (NLP)** to predict 
+        factor performance and dynamically rotate a portfolio of ETFs.
         """
     )
     
-    st.divider()
-    
+    with st.expander("Explore Technical Architecture", expanded=True):
+        st.markdown(
+            """
+            | Component | Specification | Description |
+            | :--- | :--- | :--- |
+            | **Macro Engine** | **PCA (Principal Component Analysis)** | Extracts a single "Regime Index" from GDP, CPI, and Yield Curve data. |
+            | **NLP Engine** | **FinBERT (HuggingFace)** | Analyzes **FOMC Minutes & Press Conferences** to quantify Hawkish/Dovish sentiment. |
+            | **Predictive Model** | **Ensemble (Ridge + XGBoost)** | Blends linear trends with non-linear regime interactions to forecast returns. |
+            | **Validation** | **Walk-Forward (Expanding Window)** | Retrains monthly to prevent look-ahead bias. Min training window: **120 months**. |
+            """
+        )
+
     col1, col2 = st.columns(2, gap="large")
     
     with col1:
-        st.markdown("### 2. Methodology & Architecture")
-        st.info("**Core Hypothesis**: Different factors outperform in different economic regimes.")
-        
-        st.markdown("#### 🧠 Data Intelligence Layer")
+        st.markdown("### 2. Strategy Specifications")
+        st.info("These parameters define the current live configuration (Top-K).")
         st.markdown(
             """
-            *   **Macroeconomic Data**: We aggregate key indicators (GDP, CPI, Unemployment, Yield Curve) from FRED. 
-                Using **PCA (Principal Component Analysis)**, we distill these into a single *Macro Regime Index (MRI)*.
-            *   **NLP & Sentiment**: We crawl **FOMC Minutes & Press Conferences** and analyze them using **FinBERT** 
-                (a financial LLM). This captures the Fed's "Tone" (Hawkish vs. Dovish) *before* it shows up in laggy economic data.
+            *   **Allocation Logic**: `Top-K (K=2)`
+                *   The model selects the **2 highest-conviction factors** each month and equal-weights them.
+                *   *Why?* Concentration maximizes the impact of accurate predictions compared to a diluted Mean-Variance portfolio.
+            *   **Volatility Target**: `15% Annualized`
+                *   Matches the risk profile of the S&P 500 (SPY).
+                *   *Mechanism:* If portfolio volatility is predicted to exceed 15%, the strategy moves a portion of capital to **Cash** (De-leveraging).
+            *   **Rebalancing**: `Monthly`
+                *   Trades are executed at month-end closing prices.
+            *   **Transaction Costs**: `10 bps` (Modeling Estimates)
+                *   Accounts for slippage and commission drag.
             """
         )
 
-        st.markdown("#### 🤖 Predictive Engine")
-        st.markdown(
-            """
-            *   **Feature Engineering**: We combine Macro States, NLP Scores, and Technical Trends (Momentum).
-            *   **Models**: We use an ensemble of **Ridge Regression** and **XGBoost** to forecast the 
-                *Forward 1-Month Return* of each investment factor.
-            *   **Walk-Forward Validation**: The model is retrained on expanding windows (Expanding Window Cross-Validation) 
-                to prevent look-ahead bias.
-            """
-        )
-
-    with col2:
-        st.markdown("### 3. Investment Universe & ETFs")
-        st.write("We test the strategy on two levels to ensure robustness:")
-        
-        st.markdown("#### 🅰️ Theoretical Level (Fama-French)")
-        st.markdown(
-            "Uses academic factor data (Kenneth French Data Library) to validate the pure alpha of the algorithm "
-            "without transaction cost noise."
-        )
-        
-        st.markdown("#### 🅱️ Practical Level (Tradeable ETFs)")
-        st.markdown("Implements the same signals using real-world, tradeable ETFs to account for liquidity and fees.")
+        st.markdown("### 3. Investment Universe (ETFs)")
+        st.markdown("The strategy trades liquid US Equity Factors. We map theoretical factors to specific BlackRock/Vanguard ETFs:")
         
         etf_data = {
             "Factor": ["Value", "Size", "Momentum", "Quality", "Low Volatility"],
@@ -219,19 +203,18 @@ def strategy_docs_page() -> None:
         }
         st.table(pd.DataFrame(etf_data))
         
-        st.markdown("#### 🔄 Portfolio Construction")
+        st.markdown("### 4. Blending Strategy (Ensemble)")
         st.markdown(
             """
-            *   **Softmax Allocation**: We convert predicted scores into portfolio weights using a softmax function 
-                (higher conviction = higher weight).
-            *   **Risk Control**: 
-                *   *Volatility Targeting*: De-leverages when market vol is high.
-                *   *Turnover Constraints*: Penalizes excessive trading to minimize transaction costs (estimated at 10bps).
+            The final signal is constructed using a **Weight-Space Ensemble**:
+            1.  **Ridge Regression** predicts returns based on linear factor momentum.
+            2.  **XGBoost** predicts returns based on non-linear macro interactions (e.g., *Value works best when Rates are rising*).
+            3.  The final score is a 50/50 blend of these two models.
             """
         )
 
     st.divider()
-    st.caption("Developed for Advanced AI in Finance Capstone • 2025")
+    st.caption("Developed by Devang • Master in Quantitative Finance Capstone • 2025")
 
 
 def load_llm_policy_log(config_path: Path) -> pd.DataFrame:

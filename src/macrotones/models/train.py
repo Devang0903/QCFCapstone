@@ -221,6 +221,12 @@ def save_predictions(config: ConfigModel, preds: pd.DataFrame) -> None:
     preds.to_parquet(out_path)
     print(f"Saved predictions: {preds.shape} -> {out_path}")
 
+def save_regimes(config: ConfigModel, regimes: pd.DataFrame) -> None:
+    processed_dir = Path(config.data.out_processed)
+    out_path = processed_dir / "regimes.parquet"
+    regimes.to_parquet(out_path)
+    print(f"Saved regimes: {regimes.shape} -> {out_path}")
+
 
 def plot_ridge_coeffs(
     config: ConfigModel, coeff_frames: dict[str, pd.DataFrame]
@@ -280,7 +286,9 @@ def train_models(
 def main() -> None:
     config = load_config(CONFIG_PATH)
     set_global_seed(DEFAULT_SEED)
-    _preds, coeff_frames = train_models(capture_coeffs=True, save_outputs=True)
+    _preds, coeff_frames = train_models(
+        capture_coeffs=True, save_outputs=True
+    )
     plot_ridge_coeffs(config, coeff_frames)
 
 

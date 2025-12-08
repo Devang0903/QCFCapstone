@@ -138,8 +138,11 @@ def build_weights(
     cfg: Mapping[str, Any],
     prev_w: pd.Series | None = None,
     risk_cov: pd.DataFrame | None = None,
+
 ) -> tuple[pd.Series, float, pd.Series]:
     long_only = bool(cfg.get("long_only", True))
+    score = sharpe_score(pred_mu, hist_df, long_only=long_only, window=12)
+
     score = sharpe_score(pred_mu, hist_df, long_only=long_only, window=12)
 
     # Cash gate
