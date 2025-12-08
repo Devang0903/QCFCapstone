@@ -222,6 +222,7 @@ def factor_ablation(
             cfg_port,
             cfg_costs,
             bt_cfg,
+            # For ablation, keep regimes fixed or permute? Keeping fixed/None.
         )
         perm_sharpe = sharpe_excess(perm_bt["net_excess"])
         perm_ic = compute_ic(perm_preds, ff, factor)
@@ -357,6 +358,56 @@ def main(config_path: str | Path = DEFAULT_CONFIG_PATH) -> None:
 
     save_turnover_rolling(processed_dir, base_bt)
     generate_performance_artifacts(base_bt, ff, processed_dir, config)
+
+    # --- Tradeable ETF Backtest ---
+    # Apply the same signals (preds) to tradeable ETF returns
+    etf_panel_path = processed_dir / "panel_etfs.parquet"
+    if etf_panel_path.exists():
+        etf_panel = pd.read_parquet(etf_panel_path)
+        # Mapping: ETF Name -> Factor Name
+        # Based on macrotones/features/dataset_etfs.py
+        mapping = {
+            "Value": "HML",
+            "Size": "SMB",
+            "Momentum": "UMD",
+            "Market": "Mkt_RF"
+        }
+        # Select and rename available columns
+        available_etfs = [c for c in mapping if c in etf_panel.columns]
+        if available_etfs:
+            etf_returns = etf_panel[available_etfs].rename(columns=mapping)
+            # Ensure RF exists (use FF RF if available, else 0)
+            if "RF" not in etf_returns.columns:
+                if "RF" in ff.columns:
+                    etf_returns["RF"] = ff["RF"].reindex(etf_returns.index).fillna(0.0)
+                else:
+                    etf_returns["RF"] = 0.0
+            
+            # Align preds to etf_returns
+            etf_preds = preds.reindex(etf_returns.index).dropna()
+            
+            # Use only factors present in both
+            etf_factors = [f for f in factors if f in etf_returns.columns]
+            
+            if etf_factors:
+                etf_bt = run_backtest(
+                    etf_preds,
+                    etf_returns,
+                    etf_factors,
+                    cfg_port,
+                    cfg_costs,
+                    bt_cfg,
+                    log_policy_path=None
+                )
+                etf_out_path = processed_dir / "backtest_etfs.parquet"
+                etf_bt.to_parquet(etf_out_path)
+                print(f"Saved ETF backtest results -> {etf_out_path}")
+            else:
+                print("Warning: No matching factors for ETF backtest.")
+    else:
+        print(
+            f"Warning: ETF panel not found at {etf_panel_path}. Skipping ETF backtest."
+        )
 
     base_sharpe = sharpe_excess(base_bt["net_excess"])
     base_ic = {factor: compute_ic(preds, ff, factor) for factor in factors}

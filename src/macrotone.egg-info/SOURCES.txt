@@ -8,6 +8,7 @@ src/macrotone.egg-info/top_level.txt
 src/macrotones/__init__.py
 src/macrotones/cli.py
 src/macrotones/datahub.py
+src/macrotones/pipeline_etfs.py
 src/macrotones/py.typed
 src/macrotones/quickstart.py
 src/macrotones/api/__init__.py
@@ -29,6 +30,7 @@ src/macrotones/config/__init__.py
 src/macrotones/config/schema.py
 src/macrotones/core/__init__.py
 src/macrotones/core/weights.py
+src/macrotones/data/fetch_etfs.py
 src/macrotones/data/fetch_ff.py
 src/macrotones/data/fetch_fomc.py
 src/macrotones/data/fetch_fred.py
@@ -39,6 +41,8 @@ src/macrotones/diagnostics/attribution.py
 src/macrotones/diagnostics/ic.py
 src/macrotones/diagnostics/performance.py
 src/macrotones/features/dataset.py
+src/macrotones/features/dataset_etfs.py
+src/macrotones/features/technicals.py
 src/macrotones/fusion/__init__.py
 src/macrotones/fusion/llm_allocator.py
 src/macrotones/models/baselines.py
