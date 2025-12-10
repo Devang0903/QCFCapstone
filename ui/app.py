@@ -155,8 +155,7 @@ def strategy_docs_page() -> None:
     st.markdown("### 1. Executive Summary")
     st.write(
         """
-        **MacroTone** is a next-generation asset allocation framework developed for the Advanced AI in Finance Capstone. 
-        It integrates **Macroeconomic Regime Detection** with **Natural Language Processing (NLP)** to predict 
+        **MacroTone** integrates **Macroeconomic Regime Detection** with **Natural Language Processing (NLP)** to predict 
         factor performance and dynamically rotate a portfolio of ETFs.
         """
     )
@@ -214,7 +213,7 @@ def strategy_docs_page() -> None:
         )
 
     st.divider()
-    st.caption("Developed by Devang • Master in Quantitative Finance Capstone • 2025")
+    st.caption("Developed by Macrotone Team")
 
 
 def load_llm_policy_log(config_path: Path) -> pd.DataFrame:
